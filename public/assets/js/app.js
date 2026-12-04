@@ -445,6 +445,7 @@ function renderFooter() {
   ]
     .filter(Boolean)
     .join(' · ');
+  const serverPlugin = state.plugins.find((plugin) => plugin.id === 'minecraft-server' && plugin.nav);
   footerEl.innerHTML = `
     <div class="footer-inner">
       <div class="footer-brand">
@@ -457,7 +458,7 @@ function renderFooter() {
       <div class="footer-links">
         <a href="#/library">皮肤库</a>
         <a href="#/players">角色与衣柜</a>
-        <a href="#/plugin/server-status">服务器状态</a>
+        ${serverPlugin ? `<a href="#/plugin/${encodeURIComponent(serverPlugin.id)}">${ui.escapeHtml(serverPlugin.nav.title || '服务器')}</a>` : ''}
         ${state.user?.isAdmin ? '<a href="#/admin">管理后台</a>' : ''}
       </div>
       <div class="footer-meta">
@@ -587,7 +588,11 @@ async function handleRoute() {
         }
       );
       routeAnimation = leavingAnimation;
-      await leavingAnimation.finished.catch(() => {});
+      // 后台标签页里 Web Animations 时钟可能暂停，不能无限等 finished。
+      await Promise.race([
+        leavingAnimation.finished.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 260)),
+      ]);
     }
   }
   if (sequence !== routeSequence) {

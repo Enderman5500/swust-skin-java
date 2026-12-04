@@ -18,6 +18,7 @@ export async function mount(root, ctx) {
   let detailId = null;
   let consoleAfter = 0;
   let consoleTimer = null;
+  let consoleToken = 0;
   let homeTimer = null;
   let homeLoading = false;
   let logLines = [];
@@ -117,8 +118,8 @@ export async function mount(root, ctx) {
           <p>${instance.domain ? esc(instance.domain) : `实例 ${esc(instance.id)}`}</p>
         </div>
         <div class="mcp-card-metrics">
-          <div><span>${ctx.icon('cpu')}CPU</span><strong>${running ? `${runtime.cpu ?? 0}%` : '—'}</strong></div>
-          <div><span>${ctx.icon('memory')}内存</span><strong>${running ? formatBytes(runtime.memory || 0) : '—'}</strong></div>
+          <div><span>${ctx.icon('cpu')}CPU</span><strong>${running ? `${runtime.cpu ?? 0}%` : '—'}</strong><small>${(instance.cpuCores || 0) * 100}%</small></div>
+          <div><span>${ctx.icon('memory')}内存</span><strong>${running ? formatBytes(runtime.memory || 0) : '—'}</strong><small>${formatBytes((instance.maxMemoryMb || 0) * 1024 * 1024)}</small></div>
           <div><span>${ctx.icon('users')}玩家</span><strong>${running ? runtime.playerCount || 0 : '—'}</strong></div>
         </div>
         <div class="mcp-card-foot">
@@ -197,10 +198,10 @@ export async function mount(root, ctx) {
         </header>
 
         <div class="mcp-detail-stats">
-          <article><span>${ctx.icon('cpu')}CPU</span><strong data-stat="cpu">${runtime.running ? `${runtime.cpu ?? 0}%` : '—'}</strong></article>
+          <article><span>${ctx.icon('cpu')}CPU</span><strong data-stat="cpu">${runtime.running ? `${runtime.cpu ?? 0}%` : '—'}</strong><small data-stat="maxCpu">${(instance.cpuCores || 0) * 100}%</small></article>
           <article><span>${ctx.icon('memory')}内存</span><strong data-stat="memory">${
             runtime.running ? formatBytes(runtime.memory || 0) : '—'
-          }</strong><small data-stat="maxMemory">上限 ${formatBytes((instance.maxMemoryMb || 0) * 1024 * 1024)}</small></article>
+          }</strong><small data-stat="maxMemory">${formatBytes((instance.maxMemoryMb || 0) * 1024 * 1024)}</small></article>
           <article><span>${ctx.icon('clock')}运行时长</span><strong data-stat="uptime">${
             runtime.running ? formatDuration(runtime.uptimeMs) : '—'
           }</strong></article>
@@ -260,6 +261,11 @@ export async function mount(root, ctx) {
             <div><strong>Java 设置</strong><small>识别、手动添加、下载并选择运行实例的 Java</small></div>
             ${ctx.icon('chevron')}
           </button>
+          <button class="mcp-feature-card" data-feature="addons">
+            <span>${ctx.icon('plugin')}</span>
+            <div><strong>模组 / 插件</strong><small>查看实例 plugins 与 mods 目录中已安装内容</small></div>
+            ${ctx.icon('chevron')}
+          </button>
         </div>
         <div class="mcp-detail-foot">
           <span>实例目录：<code>${esc(instance.directory || '')}</code></span>
@@ -283,17 +289,18 @@ export async function mount(root, ctx) {
     stopConsole();
     const id = detailId;
     const myGeneration = generation;
-    let playersRequested = false;
+    const token = ++consoleToken;
+    let busy = false;
     const tick = async () => {
+      if (busy || token !== consoleToken) return;
       if (disposed || mode !== 'detail' || detailId !== id || myGeneration !== generation) return;
+      busy = true;
       try {
         const data = await ctx.api.get(`${API}/admin/console`, {
           instance: id,
           after: consoleAfter,
-          // 只自动 list 一次，之后靠加入/离开日志维护玩家列表，避免周期性刷屏。
-          players: playersRequested ? 0 : 1,
         });
-        if (!playersRequested && data.running) playersRequested = true;
+        if (token !== consoleToken) return;
         if (disposed || mode !== 'detail' || detailId !== id || myGeneration !== generation) return;
         const box = root.querySelector('[data-console]');
         if (!box) return;
@@ -316,8 +323,11 @@ export async function mount(root, ctx) {
         renderPlayers(data.players || []);
         scrollConsole();
       } catch (error) {
+        if (token !== consoleToken) return;
         const empty = root.querySelector('.mcp-console-empty');
         if (empty) empty.textContent = `控制台读取失败：${error.message}`;
+      } finally {
+        busy = false;
       }
     };
     tick();
@@ -325,6 +335,7 @@ export async function mount(root, ctx) {
   }
 
   function stopConsole() {
+    consoleToken += 1;
     if (consoleTimer) clearInterval(consoleTimer);
     consoleTimer = null;
   }
@@ -461,6 +472,8 @@ export async function mount(root, ctx) {
           if (box) {
             box.innerHTML = '<div class="mcp-console-empty">正在等待服务器日志…</div>';
           }
+          // 作废启动前仍在途的旧轮询，避免旧日志在清空后又被追加回来。
+          startConsole();
         }
         await refreshDetailMeta(true);
       } else {
@@ -485,14 +498,151 @@ export async function mount(root, ctx) {
         if (name) name.textContent = detail.name;
         const port = root.querySelector('.mcp-port-badge code');
         if (port) port.textContent = String(detail.port);
+        const maxCpu = root.querySelector('[data-stat="maxCpu"]');
+        if (maxCpu) maxCpu.textContent = `${(detail.cpuCores || 0) * 100}%`;
         const max = root.querySelector('[data-stat="maxMemory"]');
-        if (max) max.textContent = `上限 ${formatBytes(detail.maxMemoryMb * 1024 * 1024)}`;
+        if (max) max.textContent = formatBytes(detail.maxMemoryMb * 1024 * 1024);
         applyRuntime(detail.runtime || {});
         renderPlayers(detail.runtime?.players || []);
       }
     } catch {
       // 轮询期间保留旧状态
     }
+  }
+
+  async function openAddons(instance, body) {
+    let active = 'plugin';
+    let tabPicked = false;
+    let data = { plugins: [], mods: [], size: 0 };
+    const items = () => (active === 'plugin' ? data.plugins : data.mods);
+    const card = (item) => {
+      const fallbackIcon = ctx.icon(item.type === 'plugin' ? 'plugin' : 'archive');
+      const icon = item.icon ? `<img src="${esc(item.icon)}" alt="" loading="lazy" />` : fallbackIcon;
+      const name = item.displayName || item.name || item.file;
+      const version = item.version ? `<span>v${esc(item.version)}</span>` : '';
+      return `
+        <article class="mcp-addon-card ${item.enabled ? '' : 'is-disabled'}">
+          <div class="mcp-addon-cover ${item.icon ? 'has-image' : ''}">${icon}</div>
+          <div class="mcp-addon-info">
+            <div class="mcp-addon-heading"><strong title="${esc(name)}">${esc(name)}</strong>${version}</div>
+            <p>${esc(item.description || item.file)}</p>
+            <div class="mcp-addon-meta">
+              <span>${esc(item.loader || (item.type === 'plugin' ? '插件' : '模组'))}</span>
+              <span title="${esc(item.file)}">${esc(item.file)}</span>
+              <span>${formatBytes(item.size)}</span>
+              <span>${formatDateTime(item.modified)}</span>
+            </div>
+          </div>
+          <div class="mcp-addon-actions">
+            <label class="mcp-switch" title="${item.enabled ? '停用' : '启用'}">
+              <input type="checkbox" data-addons-toggle data-file="${esc(item.file)}" data-type="${esc(item.type)}" ${item.enabled ? 'checked' : ''} />
+              <i></i><span>${item.enabled ? '开启' : '关闭'}</span>
+            </label>
+            <button class="icon-btn danger-text" data-addons-delete data-file="${esc(item.file)}" data-type="${esc(item.type)}" title="删除" aria-label="删除">${ctx.icon('trash')}</button>
+          </div>
+        </article>`;
+    };
+    const render = () => {
+      const current = items();
+      body.innerHTML = `
+        <div class="mcp-addon-toolbar">
+          <div class="mcp-addon-tabs">
+            <button class="mcp-addon-tab ${active === 'plugin' ? 'is-active' : ''}" data-addons-tab="plugin">
+              ${ctx.icon('plugin')}插件 <span>${data.plugins.length}</span>
+            </button>
+            <button class="mcp-addon-tab ${active === 'mod' ? 'is-active' : ''}" data-addons-tab="mod">
+              ${ctx.icon('archive')}模组 <span>${data.mods.length}</span>
+            </button>
+          </div>
+          <div class="mcp-addon-tools">
+            <span>合计 ${formatBytes(data.size || 0)}</span>
+            <button class="btn btn-ghost btn-sm" data-addons-refresh>${ctx.icon('refresh')}刷新</button>
+          </div>
+        </div>
+        <div class="mcp-addon-list">
+          ${current.length ? current.map(card).join('') : `<div class="mcp-addon-empty">没有找到${active === 'plugin' ? '插件' : '模组'}文件</div>`}
+        </div>`;
+    };
+    const load = async () => {
+      body.innerHTML = '<div class="mcp-subpage-loading">正在读取模组与插件…</div>';
+      try {
+        const result = await ctx.api.get(`${API}/admin/addons`, { instance: instance.id });
+        data = {
+          plugins: result.plugins || [],
+          mods: result.mods || [],
+          size: Number(result.size) || 0,
+        };
+        if (!tabPicked) {
+          active = data.plugins.length ? 'plugin' : data.mods.length ? 'mod' : 'plugin';
+          tabPicked = true;
+        }
+        render();
+      } catch (error) {
+        body.innerHTML = `<div class="empty-state compact"><p>${esc(error.message)}</p></div>`;
+      }
+    };
+    const toggle = async (input) => {
+      input.disabled = true;
+      const file = input.dataset.file;
+      const target = input.checked;
+      try {
+        const result = await ctx.api.post(`${API}/admin/addons/toggle`, {
+          instance: instance.id,
+          type: input.dataset.type,
+          file,
+          enabled: target,
+        });
+        const changed = String(result.file || file).replace(/\.disabled$/i, '');
+        ctx.toast(`${target ? '已启用' : '已停用'} ${changed}${result.restartRequired ? '，重启服务器后生效' : ''}`, 'success');
+        await load();
+      } catch (error) {
+        input.checked = !target;
+        input.disabled = false;
+        ctx.toast(error.message, 'error');
+      }
+    };
+    const remove = async (button) => {
+      const file = button.dataset.file;
+      const ok = await ctx.confirm({
+        title: '删除附加内容',
+        message: `确定删除 ${file} 吗？此操作不可撤销。${
+          instance.runtime?.running ? '当前实例正在运行，删除后需要重启服务器。' : ''
+        }`,
+        confirmText: '删除',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const result = await ctx.api.post(`${API}/admin/addons/delete`, {
+          instance: instance.id,
+          type: button.dataset.type,
+          file,
+        });
+        ctx.toast(`已删除 ${file}${result.restartRequired ? '，重启服务器后生效' : ''}`, 'success');
+        await load();
+      } catch (error) {
+        ctx.toast(error.message, 'error');
+      }
+    };
+    body.addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-addons-tab]');
+      if (tab) {
+        active = tab.dataset.addonsTab;
+        render();
+        return;
+      }
+      if (event.target.closest('[data-addons-refresh]')) {
+        load();
+        return;
+      }
+      const removeButton = event.target.closest('[data-addons-delete]');
+      if (removeButton) remove(removeButton);
+    });
+    body.addEventListener('change', (event) => {
+      const input = event.target.closest('[data-addons-toggle]');
+      if (input) toggle(input);
+    });
+    await load();
   }
 
   async function openFeaturePage(feature) {
@@ -517,6 +667,11 @@ export async function mount(root, ctx) {
         title: 'Java 设置',
         eyebrow: 'JAVA RUNTIME',
         description: '识别、添加或下载 Java，并选择实例启动时使用的版本。',
+      },
+      addons: {
+        title: '模组 / 插件',
+        eyebrow: 'ADDONS',
+        description: '查看实例 plugins 与 mods 目录中已安装的插件和模组。',
       },
     }[feature];
     if (!meta) return;
@@ -552,6 +707,8 @@ export async function mount(root, ctx) {
         cleanup = await openJavaManager(ctx, instance, (updated) => {
           if (updated) detail = { ...detail, ...updated };
         }, body);
+      } else if (feature === 'addons') {
+        await openAddons(instance, body);
       }
       subpageCleanup = typeof cleanup === 'function' ? cleanup : null;
     } catch (error) {

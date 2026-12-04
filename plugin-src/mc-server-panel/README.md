@@ -7,12 +7,12 @@
 实例默认通过 Docker 运行。宿主机需要：
 
 - Docker Engine，且站点服务用户属于 `docker` 组
-- 本地 Java 镜像：`swust-mc-jre:21`
-- 镜像可以从 `docker.m.daocloud.io/library/eclipse-temurin:21-jre` 拉取后重新标记
+- 本地 Java 镜像：`swust-mc-jre:25`（Paper 26.x 要求 Java 25+）
+- 镜像可以从 `docker.m.daocloud.io/library/eclipse-temurin:25-jre` 拉取后重新标记
 
 ```bash
-docker pull docker.m.daocloud.io/library/eclipse-temurin:21-jre
-docker tag docker.m.daocloud.io/library/eclipse-temurin:21-jre swust-mc-jre:21
+docker pull docker.m.daocloud.io/library/eclipse-temurin:25-jre
+docker tag docker.m.daocloud.io/library/eclipse-temurin:25-jre swust-mc-jre:25
 ```
 
 每个实例映射为独立容器，实例目录以读写卷挂载到容器 `/server`，所选 Java 目录以只读卷挂载到 `/opt/java`。容器只发布该实例登记的 TCP/UDP 端口。Docker 不可用时保留宿主机进程启动作为兼容回退。

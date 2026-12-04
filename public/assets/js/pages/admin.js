@@ -61,6 +61,17 @@ function formatUptime(seconds) {
   return `${minutes} 分钟`;
 }
 
+function revealActiveAdminMenu(container) {
+  requestAnimationFrame(() => {
+    const menu = container.querySelector('.yd-admin-menu');
+    const active = container.querySelector('.yd-admin-menu a.is-active');
+    if (!menu || !active || menu.scrollWidth <= menu.clientWidth) return;
+    const menuRect = menu.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    menu.scrollLeft += activeRect.left - menuRect.left - (menu.clientWidth - activeRect.width) / 2;
+  });
+}
+
 export async function render(root, ctx) {
   const parts = ctx.path.split('/').filter(Boolean);
   const section = parts[1] || '';
@@ -154,6 +165,7 @@ export async function render(root, ctx) {
     existingShell.querySelectorAll('.yd-admin-menu a').forEach((link) => {
       link.classList.toggle('is-active', link.getAttribute('href') === activeHref);
     });
+    revealActiveAdminMenu(existingShell);
     const breadcrumb = existingShell.querySelector('.yd-admin-breadcrumb strong');
     if (breadcrumb) breadcrumb.textContent = activeLabel;
     if (activeGroup) {
@@ -254,6 +266,7 @@ export async function render(root, ctx) {
     </section>
   `;
 
+  revealActiveAdminMenu(root);
   root.querySelectorAll('[data-group-toggle]').forEach((button) => {
     button.addEventListener('click', () => {
       const group = button.closest('.yd-admin-menu-group');
@@ -511,7 +524,7 @@ async function renderPlayers(main, ctx) {
   const state = { q: '', page: 1, pageSize: 10 };
   main.innerHTML = `
     <section class="admin-page-head">
-      <div><p class="eyebrow">PLAYERS</p><h2>角色管理</h2><p>查看全部角色、所属社员与装备情况。</p></div>
+      <div><p class="eyebrow">PLAYERS</p><h2>角色档案</h2><p>查看全部角色、所属社员与装备情况。</p></div>
     </section>
     <div class="toolbar"><label class="search-box">${icon('search')}<input type="search" placeholder="搜索角色名或社员" data-search /></label></div>
     <div class="panel table-panel" data-table>${ui.loadingBlock('正在加载角色…')}</div>

@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,7 +32,7 @@ import java.util.regex.Pattern;
 /** Minecraft Java 服务端进程控制、日志与资源采样。 */
 final class ProcessManager {
     private static final int LOG_LIMIT = 3000;
-    private static final String CONTAINER_IMAGE = "swust-mc-jre:21";
+    private static final String CONTAINER_IMAGE = "swust-mc-jre:25";
     private static final String CONTAINER_LABEL = "swust.mc.managed";
     private static final Pattern JOINED = Pattern.compile(":?\\s*([A-Za-z0-9_]{1,16}) joined the game");
     private static final Pattern LEFT = Pattern.compile(":?\\s*([A-Za-z0-9_]{1,16}) (?:left the game|lost connection)");
@@ -44,6 +45,7 @@ final class ProcessManager {
     private final JavaManager java;
     private final Map<String, Runtime> runtimes = new ConcurrentHashMap<>();
     private volatile Boolean dockerReady;
+    private volatile long dockerReadyAt;
 
     ProcessManager(PluginContext context, InstanceStore store, MinecraftConfig config, JavaManager java) {
         this.context = context;
@@ -199,7 +201,6 @@ final class ProcessManager {
             result.put("truncated", false);
             return result;
         }
-        if (requestPlayers && runtime.isAlive()) runtime.requestPlayers();
         LogSlice slice = runtime.logs(after);
         result.put("lines", slice.lines);
         result.put("next", slice.next);
@@ -414,17 +415,23 @@ final class ProcessManager {
         if (!history.isBlank()) {
             for (String line : history.split("\\R")) runtime.append(line, false);
         }
+        runtime.loadPlayerHistory();
         runtime.begin();
         return runtime;
     }
 
     private boolean dockerAvailable() {
+        long now = System.currentTimeMillis();
         Boolean cached = dockerReady;
-        if (cached != null) return cached;
+        // Docker Desktop 可能比站点晚启动；不可用时短暂缓存，避免整个站点生命周期都回退到宿主机模式。
+        if (cached != null && now - dockerReadyAt < (cached ? 10_000 : 5_000)) return cached;
         String output = dockerOutput("version", "--format", "{{.Server.Version}}");
         boolean ready = !output.isBlank();
         dockerReady = ready;
-        if (!ready) context.warn("Docker 不可用，实例将回退为宿主机进程模式");
+        dockerReadyAt = now;
+        if (!ready && !Boolean.FALSE.equals(cached)) {
+            context.warn("Docker 不可用，实例将回退为宿主机进程模式");
+        }
         return ready;
     }
 
@@ -588,15 +595,20 @@ final class ProcessManager {
         final long startedAt;
         final Deque<Map<String, Object>> lines = new ArrayDeque<>();
         final AtomicLong sequence = new AtomicLong();
+        final AtomicBoolean begun = new AtomicBoolean();
+        final AtomicBoolean stopLogged = new AtomicBoolean();
         final Set<String> players = ConcurrentHashMap.newKeySet();
         Process process;
         volatile int maxPlayers;
-        volatile long lastPlayerRequest;
         BufferedWriter stdin;
         volatile long lastCpuTicks = -1;
         volatile long lastCpuAt;
         volatile double cpu;
         volatile long memory;
+        volatile long memorySampledAt;
+        volatile boolean memorySampling;
+        volatile long dockerSampledAt;
+        volatile boolean dockerSampling;
 
         Runtime(InstanceStore.Instance instance, Process process) {
             this(instance, process, null, false, System.currentTimeMillis());
@@ -612,6 +624,7 @@ final class ProcessManager {
         }
 
         void begin() {
+            if (!begun.compareAndSet(false, true)) return;
             stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
             Thread.ofVirtual().name("mc-console-" + instance.id()).start(this::readLoop);
             if (containerName != null) {
@@ -631,7 +644,9 @@ final class ProcessManager {
                             return;
                         }
                     }
-                    append("[面板] Docker 容器已停止", true);
+                    if (stopLogged.compareAndSet(false, true)) {
+                        append("[面板] Docker 容器已停止", true);
+                    }
                     players.clear();
                 });
             } else {
@@ -675,6 +690,28 @@ final class ProcessManager {
             }
         }
 
+        void loadPlayerHistory() {
+            Path log = ProcessManager.this.store.dir(instance).resolve("logs").resolve("latest.log");
+            if (!Files.isRegularFile(log)) return;
+            try (BufferedReader reader = Files.newBufferedReader(log, StandardCharsets.UTF_8)) {
+                List<String> session = new ArrayList<>();
+                boolean started = false;
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.contains("Done (") || line.contains("For help, type")) {
+                        session.clear();
+                        started = true;
+                    } else if (started) {
+                        session.add(line);
+                    }
+                }
+                if (!started) return;
+                players.clear();
+                for (String entry : session) parsePlayers(entry);
+            } catch (IOException ignored) {
+            }
+        }
+
         void parsePlayers(String line) {
             if (line == null) return;
             Matcher joined = JOINED.matcher(line);
@@ -699,13 +736,6 @@ final class ProcessManager {
                     }
                 }
             }
-        }
-
-        void requestPlayers() {
-            long now = System.currentTimeMillis();
-            if (!isAlive() || now - lastPlayerRequest < 15000) return;
-            lastPlayerRequest = now;
-            command("list");
         }
 
         void command(String command) {
@@ -824,17 +854,108 @@ final class ProcessManager {
                             break;
                         }
                     }
-                } else {
-                    ProcessHandle.Info info = process.info();
-                    long total = info.totalCpuDuration().orElse(Duration.ZERO).toMillis();
+                } else if (containerName != null) {
+                    // Docker Desktop 的容器 PID 在 Windows 宿主机不可见，只能从 docker stats 读取。
+                    sampleDockerStats();
+                } else if (process != null) {
+                    // Windows 的 javapath\java.exe 会再启动一个真正的 JVM，必须把整棵进程树一起统计。
+                    ProcessHandle root = process.toHandle();
+                    long total = treeCpuMillis(root);
                     if (lastCpuTicks >= 0 && lastCpuAt > 0 && now > lastCpuAt) {
-                        cpu = (total - lastCpuTicks) / (double) (now - lastCpuAt) * 100.0;
+                        cpu = Math.max(0, total - lastCpuTicks) / (double) (now - lastCpuAt) * 100.0;
                     }
                     lastCpuTicks = total;
                     lastCpuAt = now;
+                    sampleTreeMemory(root);
                 }
             } catch (Exception ignored) {
             }
+        }
+
+        private long treeCpuMillis(ProcessHandle root) {
+            long total = root.info().totalCpuDuration().orElse(Duration.ZERO).toMillis();
+            for (ProcessHandle child : root.descendants().toList()) {
+                total += child.info().totalCpuDuration().orElse(Duration.ZERO).toMillis();
+            }
+            return total;
+        }
+
+        private synchronized void sampleDockerStats() {
+            long now = System.currentTimeMillis();
+            if (dockerSampling || now - dockerSampledAt < 3000) return;
+            dockerSampling = true;
+            dockerSampledAt = now;
+            Thread.ofVirtual().name("mc-docker-stats-" + instance.id()).start(() -> {
+                Process query = null;
+                try {
+                    query = new ProcessBuilder(dockerBinary(), "stats", "--no-stream",
+                            "--format", "{{.CPUPerc}}|{{.MemUsage}}", containerName).start();
+                    if (!query.waitFor(8, TimeUnit.SECONDS)) {
+                        query.destroyForcibly();
+                        return;
+                    }
+                    String output = new String(query.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                    String[] fields = output.split("\\|", 2);
+                    if (fields.length == 2) {
+                        String percent = fields[0].replace("%", "").trim();
+                        if (percent.matches("\\d+(?:\\.\\d+)?")) cpu = Double.parseDouble(percent);
+                        memory = dockerMemoryBytes(fields[1].split("/", 2)[0].trim());
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (query != null) query.destroy();
+                    dockerSampling = false;
+                }
+            });
+        }
+
+        private long dockerMemoryBytes(String text) {
+            Matcher matcher = Pattern.compile("([0-9]+(?:\\.[0-9]+)?)\\s*([KMGTP]?i?B)",
+                    Pattern.CASE_INSENSITIVE).matcher(text);
+            if (!matcher.find()) return 0;
+            double value = Double.parseDouble(matcher.group(1));
+            String unit = matcher.group(2).toUpperCase(Locale.ROOT);
+            long factor = switch (unit) {
+                case "KB", "KIB" -> 1024L;
+                case "MB", "MIB" -> 1024L * 1024;
+                case "GB", "GIB" -> 1024L * 1024 * 1024;
+                case "TB", "TIB" -> 1024L * 1024 * 1024 * 1024;
+                case "PB", "PIB" -> 1024L * 1024 * 1024 * 1024 * 1024;
+                default -> 1L;
+            };
+            return (long) (value * factor);
+        }
+
+        private synchronized void sampleTreeMemory(ProcessHandle root) {
+            if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) return;
+            long now = System.currentTimeMillis();
+            if (memorySampling || now - memorySampledAt < 5000) return;
+            memorySampling = true;
+            memorySampledAt = now;
+            StringBuilder ids = new StringBuilder().append(root.pid());
+            root.descendants().forEach(child -> ids.append(',').append(child.pid()));
+            Thread.ofVirtual().name("mc-memory-" + instance.id()).start(() -> {
+                Process query = null;
+                try {
+                    // Java 标准库不提供其它进程的 RSS，Windows 本机模式用 PowerShell 读取进程树工作集。
+                    String script = "Get-Process -Id " + ids
+                            + " -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum"
+                            + " | ForEach-Object { [int64]$_.Sum }";
+                    query = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+                            .start();
+                    if (!query.waitFor(6, TimeUnit.SECONDS)) {
+                        query.destroyForcibly();
+                        return;
+                    }
+                    String output = new String(query.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
+                            .replace(",", "").trim();
+                    if (output.matches("\\d+")) memory = Long.parseLong(output);
+                } catch (Exception ignored) {
+                } finally {
+                    if (query != null) query.destroy();
+                    memorySampling = false;
+                }
+            });
         }
     }
 
