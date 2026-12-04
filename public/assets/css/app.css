@@ -7021,10 +7021,12 @@ body.is-admin .site-main {
 @media (max-width: 900px) {
   .yd-admin {
     grid-template-columns: 1fr;
+    align-content: start;
   }
 
   .yd-admin-sidebar {
     position: static;
+    align-self: start;
     height: auto;
     min-width: 0;
     max-width: 100%;
@@ -7046,6 +7048,8 @@ body.is-admin .site-main {
     width: 100%;
     max-width: 100%;
     min-width: 0;
+    flex: 0 0 auto;
+    align-items: center;
     flex-direction: row;
     flex-wrap: nowrap;
     gap: 4px;
@@ -7065,6 +7069,12 @@ body.is-admin .site-main {
     padding: 7px 10px;
     font-size: 12px;
     white-space: nowrap;
+  }
+
+  .yd-admin-content .hero-bg-preview {
+    width: 100%;
+    min-height: 0;
+    aspect-ratio: 16 / 9;
   }
 
   .yd-admin-menu a.is-active {
