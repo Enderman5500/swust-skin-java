@@ -12,6 +12,66 @@ function number(value) {
   return new Intl.NumberFormat('zh-CN').format(Number(value) || 0);
 }
 
+const TIMELINE_TYPES = {
+  ARTICLE: { label: '文章', icon: 'library' },
+  TEXT: { label: '随笔', icon: 'moon' },
+  ELECTION: { label: '换届', icon: 'users' },
+  MILESTONE: { label: '里程碑', icon: 'star' },
+  AWARD: { label: '荣誉', icon: 'sparkles' },
+};
+
+function timelineDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+  if (!match) return { day: '--', month: '----.--' };
+  return { day: match[3], month: `${match[1]}.${match[2]}` };
+}
+
+function homeTimelineHtml(events) {
+  return `
+    <section class="section home-timeline-section">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">CHRONICLE · 社团大事记</p>
+          <h2>一起走过的节点</h2>
+          <p>招新、换届、比赛和那些值得记住的瞬间，都被留在这里。</p>
+        </div>
+        <a class="text-link" href="#/plugin/timeline">查看完整大事记 ${icon('arrow')}</a>
+      </div>
+      <div class="home-timeline-grid">
+        ${events
+          .map((event) => {
+            const type = TIMELINE_TYPES[event.eventType] || TIMELINE_TYPES.ARTICLE;
+            const date = timelineDate(event.eventDate);
+            const cover = String(event.coverImage || '');
+            const summary = event.summary || '打开这段记录，看看当时发生了什么。';
+            return `
+              <a class="home-timeline-card" href="#/plugin/timeline?event=${encodeURIComponent(
+                event.id
+              )}" data-type="${ui.escapeHtml(event.eventType || 'ARTICLE')}" aria-label="查看大事记：${ui.escapeHtml(
+                event.title
+              )}">
+                <div class="home-timeline-media">
+                  ${
+                    cover
+                      ? `<img src="${ui.escapeHtml(cover)}" alt="${ui.escapeHtml(event.title)}" loading="lazy" />`
+                      : `<span class="home-timeline-mark">${icon(type.icon)}</span>`
+                  }
+                  <span class="home-timeline-type">${icon(type.icon)}${type.label}</span>
+                  <span class="home-timeline-date"><strong>${date.day}</strong>${date.month}</span>
+                </div>
+                <div class="home-timeline-body">
+                  <h3>${ui.escapeHtml(event.title)}</h3>
+                  <p>${ui.escapeHtml(summary)}</p>
+                  <span class="home-timeline-more">查看详情 ${icon('arrow')}</span>
+                </div>
+              </a>`;
+          })
+          .join('')}
+      </div>
+    </section>
+  `;
+}
+
 function authCard(url) {
   return `
     <div class="hero-auth-card" data-auth-drag draggable="true" title="拖到 PCL2 / HMCL 窗口">
@@ -298,8 +358,14 @@ export async function render(root, ctx) {
   `;
 
   let home;
+  let timelineEvents = [];
   try {
-    home = await api.get('/home');
+    const [homeData, timelineData] = await Promise.all([
+      api.get('/home'),
+      api.get('/plugins/timeline/events').catch(() => ({ records: [] })),
+    ]);
+    home = homeData;
+    timelineEvents = Array.isArray(timelineData?.records) ? timelineData.records.slice(0, 4) : [];
     ctx.state.home = home;
     ctx.state.settings = home.settings;
   } catch (error) {
@@ -335,6 +401,15 @@ export async function render(root, ctx) {
     : settings.homeBannerUrl
       ? [settings.homeBannerUrl]
       : [];
+  const clampRange = (value, fallback, min, max) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.max(min, Math.min(max, numeric));
+  };
+  const heroBackgroundUrl = String(settings.homeHeroBackgroundUrl || '');
+  const heroBackgroundOpacity = clampRange(settings.homeHeroBackgroundOpacity, 65, 0, 100) / 100;
+  const heroBackgroundBlur = Math.round(clampRange(settings.homeHeroBackgroundBlur, 0, 0, 30));
+  const heroBackgroundOverlay = clampRange(settings.homeHeroBackgroundOverlay, 55, 0, 100) / 100;
   const yggdrasilUrl = home.yggdrasilUrl;
   let launcherDomain = null;
   try {
@@ -342,7 +417,14 @@ export async function render(root, ctx) {
   } catch {}
 
   root.innerHTML = `
-    <section class="hero">
+    <section class="hero${heroBackgroundUrl ? ' has-background' : ''}" style="--hero-bg-opacity:${heroBackgroundOpacity};--hero-bg-blur:${heroBackgroundBlur}px;--hero-bg-overlay:${heroBackgroundOverlay}">
+      ${
+        heroBackgroundUrl
+          ? `<div class="hero-background" aria-hidden="true"><img src="${ui.escapeHtml(
+              heroBackgroundUrl
+            )}" alt="" /></div>`
+          : ''
+      }
       <div class="hero-stars" aria-hidden="true"></div>
       <div class="hero-orbit" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="hero-inner">
@@ -359,21 +441,17 @@ export async function render(root, ctx) {
             <a class="btn btn-primary btn-lg" href="${primaryHref}">${icon(primaryIcon)}${primaryLabel}</a>
             ${secondaryAction}
           </div>
-          ${
-            signedIn
-              ? authCard(yggdrasilUrl)
-              : `<ul class="hero-points">
-                  <li>${icon('check')}邮箱 / 用户名登录</li>
-                  <li>${icon('check')}authlib-injector 联机</li>
-                  <li>${icon('check')}3D 衣柜与皮肤库</li>
-                </ul>`
-          }
+          ${signedIn ? authCard(yggdrasilUrl) : ''}
         </div>
         <div class="hero-visual">
           ${heroBannerHtml(homeBannerUrls)}
         </div>
       </div>
       <div class="hero-stats">
+        <button class="hero-scroll-cue" type="button" data-hero-scroll aria-label="向下继续探索">
+          <span>向下继续探索</span>
+          <span class="hero-scroll-arrow">${icon('chevron')}</span>
+        </button>
         <div class="hero-stat"><strong>${number(stats.users)}</strong><span>注册社员</span></div>
         <div class="hero-stat"><strong>${number(stats.players)}</strong><span>角色档案</span></div>
         <div class="hero-stat"><strong>${number(stats.textures)}</strong><span>公开材质</span></div>
@@ -382,6 +460,8 @@ export async function render(root, ctx) {
     </section>
 
     ${launcherDomain ? domainInviteHtml(launcherDomain) : ''}
+
+    ${timelineEvents.length ? homeTimelineHtml(timelineEvents) : ''}
 
     <section class="section">
       <div class="section-head">
@@ -461,7 +541,40 @@ export async function render(root, ctx) {
   });
   if (signedIn) bindAuthDrag(root, yggdrasilUrl);
   bindDomainInvite(root);
+  root.querySelector('[data-hero-scroll]')?.addEventListener('click', () => {
+    const target = root.querySelector('.domain-invite-section') || root.querySelector('.section');
+    if (!target) return;
+    const header = document.getElementById('site-header');
+    const top = target.getBoundingClientRect().top + window.scrollY - (header?.offsetHeight || 0) - 12;
+    window.scrollTo({
+      top: Math.max(0, top),
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+  });
   const stopCarousel = mountCarousel(root, homeBannerUrls);
+
+  const heroSection = root.querySelector('.hero');
+  const headerEl = document.getElementById('site-header');
+  const announcementEl = document.getElementById('announcement-root');
+  const resizeHero = () => {
+    if (!heroSection) return;
+    const offset = (headerEl?.offsetHeight || 0) + (announcementEl?.offsetHeight || 0);
+    heroSection.style.setProperty('--hero-viewport-offset', `${offset}px`);
+  };
+  resizeHero();
+  let heroObserver = null;
+  if ('ResizeObserver' in window) {
+    heroObserver = new ResizeObserver(resizeHero);
+    if (headerEl) heroObserver.observe(headerEl);
+    if (announcementEl) heroObserver.observe(announcementEl);
+  } else {
+    window.addEventListener('resize', resizeHero);
+  }
+
+  root.querySelector('.hero-background img')?.addEventListener('error', (event) => {
+    event.currentTarget.closest('.hero-background')?.remove();
+    heroSection?.classList.remove('has-background');
+  });
 
   root.querySelectorAll('[data-hero-banner]').forEach((image) => {
     image.addEventListener('error', () => {
@@ -481,5 +594,7 @@ export async function render(root, ctx) {
   return () => {
     unbindCards();
     stopCarousel?.();
+    heroObserver?.disconnect();
+    window.removeEventListener('resize', resizeHero);
   };
 }

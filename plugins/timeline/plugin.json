@@ -1,0 +1,24 @@
+{
+  "id": "timeline",
+  "name": "大事记",
+  "version": "1.0.4",
+  "description": "记录社团历史事件、里程碑、荣誉与换届，公开时间轴自动展示。",
+  "author": "星空社技术组",
+  "mainClass": "cn.edu.swust.mc.skin.plugins.timeline.TimelinePlugin",
+  "client": "client.mjs",
+  "enabledByDefault": true,
+  "nav": {
+    "title": "大事记",
+    "icon": "clock",
+    "order": 13
+  },
+  "adminNav": [
+    {
+      "title": "大事记管理",
+      "category": "社团服务",
+      "icon": "clock",
+      "order": 30,
+      "path": "#/admin/plugin/timeline"
+    }
+  ]
+}

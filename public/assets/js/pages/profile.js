@@ -30,6 +30,20 @@ export async function render(root, ctx) {
   const displayName = user.nickname || user.username;
   const roleNames = user.roleNames?.length ? user.roleNames : ['星空社社员'];
   const roleLabel = roleNames.join(' / ');
+  const profileFields =
+    user.fields && typeof user.fields === 'object' && !Array.isArray(user.fields) ? user.fields : {};
+  const fieldValue = (key) => String(profileFields[key] || '').trim();
+  const affiliation = ['school', 'college', 'major', 'className']
+    .map(fieldValue)
+    .filter(Boolean);
+  const educationRows = [
+    ['学校', fieldValue('school')],
+    ['学院', fieldValue('college')],
+    ['专业', fieldValue('major')],
+    ['班级', fieldValue('className')],
+    ['姓名', fieldValue('realName')],
+    ['学号', fieldValue('studentId')],
+  ];
 
   root.innerHTML = `
     <section class="profile-hero">
@@ -39,6 +53,7 @@ export async function render(root, ctx) {
           <p class="eyebrow">MEMBER PROFILE</p>
           <h1>${ui.escapeHtml(displayName)}</h1>
           <p class="profile-email">@${ui.escapeHtml(user.username)} · ${ui.escapeHtml(user.email)}</p>
+          ${affiliation.length ? `<p class="profile-affiliation">${affiliation.map(ui.escapeHtml).join(' · ')}</p>` : ''}
           <div class="profile-tags">
             <span class="role-chip">${ui.escapeHtml(roleLabel)}</span>
             <span class="role-chip muted">加入于 ${ui.formatDate(user.createTime)}</span>
@@ -103,6 +118,20 @@ export async function render(root, ctx) {
       </div>
 
       <aside class="profile-side">
+        <div class="panel compact-panel">
+          <div class="panel-head">
+            <div><p class="eyebrow">STUDENT PROFILE</p><h2>学籍信息</h2></div>
+          </div>
+          <dl class="profile-info-list">
+            ${educationRows
+              .map(
+                ([label, value]) =>
+                  `<div><dt>${label}</dt><dd class="${value ? '' : 'is-empty'}">${value ? ui.escapeHtml(value) : '未填写'}</dd></div>`
+              )
+              .join('')}
+          </dl>
+        </div>
+
         <div class="panel">
           <div class="panel-head">
             <div><p class="eyebrow">SECURITY</p><h2>修改密码</h2></div>
@@ -157,6 +186,14 @@ export async function render(root, ctx) {
   });
 
   root.querySelector('[data-action="edit-profile"]')?.addEventListener('click', () => {
+    const profileFieldDefs = [
+      ['school', '学校', '如：西南科技大学', 80],
+      ['college', '学院', '如：计算机科学与技术学院', 80],
+      ['major', '专业', '如：软件工程', 80],
+      ['className', '班级', '如：软件 2201', 80],
+      ['realName', '姓名', '真实姓名', 40],
+      ['studentId', '学号', '学号', 40],
+    ];
     const content = document.createElement('div');
     content.innerHTML = `
       <form class="form-stack">
@@ -172,6 +209,18 @@ export async function render(root, ctx) {
           <input name="nickname" maxlength="64" value="${ui.escapeHtml(user.nickname || '')}" placeholder="展示在站点里的名字" />
           <small class="field-hint">留空将使用用户名。</small>
         </label>
+        <div class="form-grid two">
+          ${profileFieldDefs
+            .map(
+              ([key, label, placeholder, maxlength]) => `
+              <label class="field">
+                <span>${label}</span>
+                <input name="profile_${key}" maxlength="${maxlength}" value="${ui.escapeHtml(fieldValue(key))}" placeholder="${placeholder}" />
+              </label>`
+            )
+            .join('')}
+        </div>
+        <p class="field-hint">学籍信息仅用于社团成员登记，不会在公开页面展示。</p>
       </form>
     `;
 
@@ -209,7 +258,6 @@ export async function render(root, ctx) {
     ui.openModal({
       title: '编辑个人资料',
       content,
-      size: 'sm',
       actions: [
         { label: '取消', className: 'btn-ghost' },
         {
@@ -217,11 +265,16 @@ export async function render(root, ctx) {
           className: 'btn-primary',
           onClick: async ({ close, button }) => {
             const nickname = content.querySelector('input[name="nickname"]').value.trim();
+            const fields = {};
+            for (const [key] of profileFieldDefs) {
+              fields[key] = content.querySelector(`input[name="profile_${key}"]`).value.trim();
+            }
             ui.setButtonLoading(button, true, '保存中…');
             try {
-              const data = await api.patch('/account', { nickname });
+              const data = await api.patch('/account', { nickname, fields });
               ui.setButtonLoading(button, false);
               user.nickname = data.user.nickname;
+              user.fields = data.user.fields;
               await ctx.refreshAuth();
               close();
               ui.toast('个人资料已更新', 'success');
@@ -243,9 +296,13 @@ export async function render(root, ctx) {
     content.innerHTML = `
       <form class="form-stack">
         <label class="field">
-          <span>邮箱地址</span>
+          <span>当前密码</span>
+          <input type="password" name="password" autocomplete="current-password" required placeholder="修改邮箱前需要验证密码" />
+        </label>
+        <label class="field">
+          <span>新邮箱</span>
           <input type="email" name="email" required value="${ui.escapeHtml(user.email)}" />
-          <small class="field-hint">邮箱可用于登录与账号识别。</small>
+          <small class="field-hint">验证码只发送一次，10 分钟内有效；同一 IP 72 小时内只能成功修改一次。</small>
         </label>
       </form>
     `;
@@ -256,18 +313,69 @@ export async function render(root, ctx) {
       actions: [
         { label: '取消', className: 'btn-ghost' },
         {
-          label: '保存',
+          label: '发送验证码',
           className: 'btn-primary',
           onClick: async ({ close, button }) => {
-            const email = content.querySelector('input[name="email"]').value.trim();
-            ui.setButtonLoading(button, true, '保存中…');
+            const form = content.querySelector('form');
+            if (!form.reportValidity()) return false;
+            const password = form.elements.password.value;
+            const email = form.elements.email.value.trim();
+            ui.setButtonLoading(button, true, '发送中…');
             try {
-              const data = await api.patch('/account', { email });
+              await api.post('/account/email/request', { password, email });
               ui.setButtonLoading(button, false);
-              ui.toast('邮箱已更新', 'success');
+              close();
+              openEmailCodeModal(email);
+            } catch (error) {
+              ui.setButtonLoading(button, false);
+              if (error.code === 'code_already_sent') {
+                close();
+                openEmailCodeModal(email);
+              } else {
+                ui.toast(error.message, 'error');
+              }
+              return false;
+            }
+            return true;
+          },
+        },
+      ],
+    });
+  });
+
+  function openEmailCodeModal(email) {
+    const content = document.createElement('div');
+    content.innerHTML = `
+      <form class="form-stack">
+        <p class="muted" style="margin:0">验证码已发送至 <strong>${ui.escapeHtml(email)}</strong>，只发送一次。</p>
+        <label class="field">
+          <span>邮箱验证码</span>
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" required placeholder="6 位数字" />
+        </label>
+      </form>
+    `;
+    ui.openModal({
+      title: '验证新邮箱',
+      content,
+      size: 'sm',
+      actions: [
+        { label: '取消', className: 'btn-ghost' },
+        {
+          label: '确认修改',
+          className: 'btn-primary',
+          onClick: async ({ close, button }) => {
+            const form = content.querySelector('form');
+            if (!form.reportValidity()) return false;
+            const code = form.elements.code.value.trim();
+            ui.setButtonLoading(button, true, '验证中…');
+            try {
+              const data = await api.post('/account/email/confirm', { code });
+              ui.setButtonLoading(button, false);
               user.email = data.user.email;
+              user.emailVerified = data.user.emailVerified;
               root.querySelector('.profile-email').textContent = `@${user.username} · ${user.email}`;
               await ctx.refreshAuth();
+              ui.toast('邮箱已更新并完成验证', 'success');
               close();
             } catch (error) {
               ui.setButtonLoading(button, false);
@@ -279,7 +387,7 @@ export async function render(root, ctx) {
         },
       ],
     });
-  });
+  }
 
   const passwordForm = root.querySelector('[data-password-form]');
   const passwordError = root.querySelector('[data-password-error]');

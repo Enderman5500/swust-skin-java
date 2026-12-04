@@ -3,6 +3,7 @@ import { initCustomSelects } from './custom-select.js';
 import { icon } from './icons.js';
 import { drawCapePreview, drawSkinCard, placeholderSkinCanvas } from './skin2d.js';
 import * as ui from './ui.js';
+import { promptInitialPassword } from './initial-password.js?v=20261117';
 import { render as renderHome } from './pages/home.js';
 import { render as renderLogin } from './pages/login.js';
 import { render as renderLibrary } from './pages/library.js';
@@ -699,6 +700,16 @@ async function bootstrap() {
     app.hidden = false;
     boot?.classList.add('is-done');
     setTimeout(() => boot?.remove(), 320);
+    if (state.user?.mustChangePassword) {
+      mainEl.innerHTML = '<section class="page-loading">请先修改初始密码</section>';
+      promptInitialPassword({
+        setAuth,
+        csrfToken: state.csrfToken,
+        email: state.user.email,
+        onDone: () => location.reload(),
+      });
+      return;
+    }
     window.addEventListener('hashchange', handleRoute);
     window.addEventListener('auth:expired', async () => {
       if (!state.user) return;

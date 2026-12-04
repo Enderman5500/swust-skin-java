@@ -1,5 +1,6 @@
 package cn.edu.swust.mc.skin;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -7,6 +8,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 public final class AuthRoutes {
+    private static final Map<String, Integer> PROFILE_FIELDS = Map.of(
+            "school", 80,
+            "college", 80,
+            "major", 80,
+            "className", 80,
+            "realName", 40,
+            "studentId", 40);
+
     private AuthRoutes() {
     }
 
@@ -84,13 +93,9 @@ public final class AuthRoutes {
             if (passwordError != null) throw new Web.HttpError(400, "invalid_password", passwordError);
 
             Map<String, Object> duplicate = app.db.one("""
-                    SELECT username, email FROM users
-                    WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
-                    """, username, email);
+                    SELECT id FROM users WHERE email = ? COLLATE NOCASE
+                    """, email);
             if (duplicate != null) {
-                if (username.equalsIgnoreCase(Authz.str(duplicate.get("username")))) {
-                    throw Web.conflict("该用户名已被注册");
-                }
                 throw Web.conflict("该邮箱已被注册");
             }
             if (!code.matches("\\d{6}") || !EmailCodes.verify(app.db, email, code)) {
@@ -130,7 +135,11 @@ public final class AuthRoutes {
             app.rateLimiter.hit(limitKey, 10, 10 * 60 * 1000);
             app.rateLimiter.hit("login-ip:" + ip, 40, 10 * 60 * 1000);
 
-            Auth.Credentials credentials = Auth.authenticate(app.db, identifier, password);
+            Auth.LoginResult login = Auth.login(app.db, identifier, password);
+            if (login.ambiguous()) {
+                throw new Web.HttpError(409, "username_ambiguous", "该用户名对应多个账号，请使用邮箱登录");
+            }
+            Auth.Credentials credentials = login.credentials();
             if (credentials == null) {
                 throw new Web.HttpError(401, "invalid_credentials", "用户名/邮箱或密码错误");
             }
@@ -149,6 +158,72 @@ public final class AuthRoutes {
             data.put("user", user.toMap());
             data.put("csrfToken", session.get("csrfToken"));
             ctx.ok(data, 200, Map.of("Set-Cookie", Authz.str(session.get("cookie"))));
+        });
+
+        router.post("/api/auth/change-initial-password/code", ctx -> {
+            AuthUser user = Auth.requireUser(ctx);
+            if (ctx.session == null) throw Web.forbidden("请使用登录会话修改密码");
+            if (!user.mustChangePassword) throw new Web.HttpError(400, "password_change_not_required", "当前账号无需修改初始密码");
+            if (!app.mail.enabled()) throw new Web.HttpError(503, "mail_disabled", "邮件服务暂未启用，请联系管理员");
+            String email = String.valueOf(user.email == null ? "" : user.email).trim().toLowerCase();
+            if (!Security.validEmail(email)) throw new Web.HttpError(400, "invalid_email", "账号缺少可用邮箱，请联系管理员");
+            String ip = Web.clientIp(ctx.exchange, app.config.trustProxy);
+            app.rateLimiter.hit("initial-password-code-ip:" + ip, 20, 10 * 60 * 1000,
+                    "验证码发送过于频繁，请稍后再试");
+            app.rateLimiter.hit("initial-password-code-email:" + email, 5, 10 * 60 * 1000,
+                    "该邮箱验证码发送过于频繁，请稍后再试");
+            long retryAfter = EmailCodes.cooldownRemaining(app.db, email);
+            if (retryAfter > 0) {
+                throw new Web.HttpError(429, "too_many_requests",
+                        "请 " + retryAfter + " 秒后再发送验证码", Map.of("retryAfter", retryAfter));
+            }
+            LocalDate today = LocalDate.now(ZoneId.systemDefault());
+            long untilMidnight = Math.max(1000L,
+                    today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                            - Instant.now().toEpochMilli());
+            app.rateLimiter.hit("initial-password-code-ip-day:" + ip + ":" + today, 5, untilMidnight,
+                    "该 IP 今日验证码发送次数已达上限（5 次），请明天再试");
+            String code = EmailCodes.generate();
+            EmailCodes.store(app.db, email, code, ip);
+            try {
+                app.mail.sendVerificationCode(email, code, EmailCodes.CODE_MINUTES,
+                        Settings.get(app.db, "site_name"), Settings.get(app.db, "site_short_name"));
+            } catch (Exception e) {
+                EmailCodes.clear(app.db, email);
+                throw new Web.HttpError(502, "mail_send_failed", "验证码发送失败，请稍后再试");
+            }
+            ctx.ok(Map.of("ok", true, "cooldown", EmailCodes.COOLDOWN_SECONDS,
+                    "expiresIn", EmailCodes.CODE_MINUTES * 60));
+        });
+
+        router.post("/api/auth/change-initial-password", ctx -> {
+            AuthUser user = Auth.requireUser(ctx);
+            if (ctx.session == null) throw Web.forbidden("请使用登录会话修改密码");
+            if (!user.mustChangePassword) throw new Web.HttpError(400, "password_change_not_required", "当前账号无需修改初始密码");
+            Map<String, Object> body = ctx.json();
+            String next = Authz.str(body.get("newPassword"));
+            String confirm = Authz.str(body.get("confirmPassword"));
+            String code = Authz.str(body.get("code")).trim();
+            if (!next.equals(confirm)) throw new Web.HttpError(400, "invalid_password", "两次输入的新密码不一致");
+            String passwordError = Security.validatePassword(next);
+            if (passwordError != null) throw new Web.HttpError(400, "invalid_password", passwordError);
+            Map<String, Object> row = app.db.one("SELECT password FROM users WHERE id = ?", user.id);
+            if (row == null) throw Web.notFound("用户不存在");
+            if (Security.verifyPassword(next, Authz.str(row.get("password")))) {
+                throw new Web.HttpError(400, "invalid_password", "新密码不能与初始密码相同");
+            }
+            String email = String.valueOf(user.email == null ? "" : user.email).trim().toLowerCase();
+            if (!code.matches("\\d{6}") || !EmailCodes.verify(app.db, email, code)) {
+                throw new Web.HttpError(400, "invalid_code", "邮箱验证码错误或已过期");
+            }
+            String now = Security.isoNow();
+            app.db.update("""
+                    UPDATE users SET password = ?, password_changed_time = ?, must_change_password = 0,
+                      update_time = ?, version = version + 1 WHERE id = ?
+                    """, Security.hashPassword(next), now, now, user.id);
+            Auth.destroyOtherSessions(app.db, user.id, ctx.session.tokenHash);
+            AuthUser updated = Authz.authUser(app.db, app.db.one("SELECT * FROM users WHERE id = ?", user.id));
+            ctx.ok(Map.of("user", updated.toMap()));
         });
 
         router.post("/api/auth/logout", ctx -> {
@@ -174,21 +249,13 @@ public final class AuthRoutes {
         router.patch("/api/account", ctx -> {
             AuthUser user = Auth.requireUser(ctx);
             Map<String, Object> body = ctx.json();
-            boolean hasEmail = body.containsKey("email");
-            boolean hasNickname = body.containsKey("nickname");
-            if (!hasEmail && !hasNickname) {
-                throw Web.badRequest("没有需要更新的资料");
+            if (body.containsKey("email")) {
+                throw new Web.HttpError(400, "email_change_required", "修改邮箱请使用邮箱验证流程");
             }
-
-            String email = user.email;
-            if (hasEmail) {
-                email = Authz.str(body.get("email")).trim().toLowerCase();
-                if (!Security.validEmail(email)) {
-                    throw new Web.HttpError(400, "invalid_email", "请输入有效的邮箱地址");
-                }
-                Map<String, Object> duplicate = app.db.one(
-                        "SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id <> ?", email, user.id);
-                if (duplicate != null) throw Web.conflict("该邮箱已被其他账号使用");
+            boolean hasNickname = body.containsKey("nickname");
+            boolean hasFields = body.containsKey("fields");
+            if (!hasNickname && !hasFields) {
+                throw Web.badRequest("没有需要更新的资料");
             }
 
             String nickname = user.nickname;
@@ -197,10 +264,28 @@ public final class AuthRoutes {
                 if (nickname.isEmpty()) nickname = user.username;
             }
 
+            Map<String, Object> fields = new LinkedHashMap<>();
+            if (user.fields instanceof Map<?, ?> existing) {
+                for (Map.Entry<?, ?> entry : existing.entrySet()) {
+                    fields.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+            }
+            if (hasFields) {
+                if (!(body.get("fields") instanceof Map<?, ?> patchFields)) {
+                    throw Web.badRequest("资料字段格式不正确");
+                }
+                for (Map.Entry<String, Integer> entry : PROFILE_FIELDS.entrySet()) {
+                    if (!patchFields.containsKey(entry.getKey())) continue;
+                    String value = Security.sanitize(Authz.str(patchFields.get(entry.getKey())), entry.getValue()).trim();
+                    if (value.isEmpty()) fields.remove(entry.getKey());
+                    else fields.put(entry.getKey(), value);
+                }
+            }
+
             app.db.update("""
-                    UPDATE users SET nickname = ?, email = ?, update_time = ?, version = version + 1
+                    UPDATE users SET nickname = ?, fields = ?, update_time = ?, version = version + 1
                     WHERE id = ?
-                    """, nickname, email, Security.isoNow(), user.id);
+                    """, nickname, Json.stringify(fields), Security.isoNow(), user.id);
             AuthUser updated = Authz.authUser(app.db, app.db.one("SELECT * FROM users WHERE id = ?", user.id));
             ctx.ok(Map.of("user", updated.toMap()));
         });
@@ -238,6 +323,157 @@ public final class AuthRoutes {
             Auth.destroyOtherSessions(app.db, user.id, ctx.session.tokenHash);
             ctx.ok(Map.of("ok", true));
         });
+
+        router.post("/api/account/email/request", ctx -> {
+            AuthUser user = Auth.requireUser(ctx);
+            if (ctx.session == null) throw Web.forbidden("请使用登录会话修改邮箱");
+            Map<String, Object> body = ctx.json();
+            String password = Authz.str(body.get("password"));
+            String newEmail = Authz.str(body.get("email")).trim().toLowerCase();
+            Map<String, Object> row = app.db.one("SELECT * FROM users WHERE id = ?", user.id);
+            if (row == null || !Security.verifyPassword(password, Authz.str(row.get("password")))) {
+                throw new Web.HttpError(400, "invalid_password", "当前密码不正确");
+            }
+            if (!Security.validEmail(newEmail)) {
+                throw new Web.HttpError(400, "invalid_email", "请输入有效的邮箱地址");
+            }
+            if (newEmail.equalsIgnoreCase(user.email)) {
+                throw new Web.HttpError(400, "same_email", "新邮箱不能与当前邮箱相同");
+            }
+            if (app.db.one("SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id <> ?", newEmail, user.id) != null) {
+                throw Web.conflict("该邮箱已被其他账号使用");
+            }
+
+            String ip = Web.clientIp(ctx.exchange, app.config.trustProxy);
+            app.rateLimiter.hit("email-change-password:" + user.id, 10, 10 * 60 * 1000,
+                    "密码尝试过于频繁，请稍后再试");
+            long cooldown = emailChangeCooldownSeconds(app.db, ip);
+            if (cooldown > 0) {
+                throw new Web.HttpError(429, "too_many_requests",
+                        "该 IP 72 小时内已修改过邮箱，请 " + formatWait(cooldown) + "后再试",
+                        Map.of("retryAfter", cooldown));
+            }
+
+            Map<String, Object> pending = app.db.one("""
+                    SELECT * FROM email_change_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1
+                    """, user.id);
+            if (pending != null) {
+                try {
+                    if (Instant.parse(Authz.str(pending.get("expires_at"))).isAfter(Instant.now())) {
+                        throw new Web.HttpError(429, "code_already_sent",
+                                "验证码已发送，请使用已收到的验证码；验证码只发送一次");
+                    }
+                } catch (Web.HttpError e) {
+                    throw e;
+                } catch (Exception ignored) {
+                }
+                app.db.update("DELETE FROM email_change_requests WHERE user_id = ?", user.id);
+            }
+
+            app.rateLimiter.hit("email-change-ip:" + ip, 10, 24 * 60 * 60 * 1000,
+                    "该 IP 今日修改邮箱请求过于频繁");
+
+            String code = EmailCodes.generate();
+            String now = Security.isoNow();
+            String expiresAt = Instant.now().plusSeconds(EmailCodes.CODE_MINUTES * 60L).toString();
+            app.db.update("""
+                    INSERT INTO email_change_requests
+                    (user_id, new_email, code_hash, ip, attempts, created_at, expires_at)
+                    VALUES (?, ?, ?, ?, 0, ?, ?)
+                    """, user.id, newEmail, Security.hashPassword(code), ip, now, expiresAt);
+            try {
+                app.mail.sendVerificationCode(newEmail, code, EmailCodes.CODE_MINUTES,
+                        Settings.get(app.db, "site_name"), Settings.get(app.db, "site_short_name"));
+            } catch (Exception e) {
+                app.db.update("DELETE FROM email_change_requests WHERE user_id = ?", user.id);
+                throw new Web.HttpError(502, "mail_send_failed", "验证码发送失败，请稍后再试");
+            }
+            ctx.ok(Map.of("ok", true, "expiresIn", EmailCodes.CODE_MINUTES * 60));
+        });
+
+        router.post("/api/account/email/confirm", ctx -> {
+            AuthUser user = Auth.requireUser(ctx);
+            if (ctx.session == null) throw Web.forbidden("请使用登录会话修改邮箱");
+            Map<String, Object> body = ctx.json();
+            String code = Authz.str(body.get("code")).trim();
+            if (!code.matches("\\d{6}")) throw new Web.HttpError(400, "invalid_code", "请输入 6 位验证码");
+            Map<String, Object> pending = app.db.one("""
+                    SELECT * FROM email_change_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1
+                    """, user.id);
+            if (pending == null) throw new Web.HttpError(400, "no_pending_email", "请先申请修改邮箱");
+            String requestId = Authz.str(pending.get("id"));
+            try {
+                if (Instant.parse(Authz.str(pending.get("expires_at"))).isBefore(Instant.now())) {
+                    app.db.update("DELETE FROM email_change_requests WHERE id = ?", requestId);
+                    throw new Web.HttpError(400, "invalid_code", "验证码已过期，请重新申请");
+                }
+            } catch (Web.HttpError e) {
+                throw e;
+            } catch (Exception ignored) {
+            }
+            if (Authz.num(pending.get("attempts")) >= EmailCodes.MAX_ATTEMPTS) {
+                app.db.update("DELETE FROM email_change_requests WHERE id = ?", requestId);
+                throw new Web.HttpError(400, "invalid_code", "验证码尝试次数过多，请重新申请");
+            }
+            if (!Security.verifyPassword(code, Authz.str(pending.get("code_hash")))) {
+                app.db.update("UPDATE email_change_requests SET attempts = attempts + 1 WHERE id = ?", requestId);
+                throw new Web.HttpError(400, "invalid_code", "验证码错误或已过期");
+            }
+
+            String newEmail = Authz.str(pending.get("new_email"));
+            if (app.db.one("SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id <> ?", newEmail, user.id) != null) {
+                app.db.update("DELETE FROM email_change_requests WHERE id = ?", requestId);
+                throw Web.conflict("该邮箱已被其他账号使用");
+            }
+            String ip = Web.clientIp(ctx.exchange, app.config.trustProxy);
+            long cooldown = emailChangeCooldownSeconds(app.db, ip);
+            if (cooldown > 0) {
+                throw new Web.HttpError(429, "too_many_requests",
+                        "该 IP 72 小时内已修改过邮箱，请 " + formatWait(cooldown) + "后再试",
+                        Map.of("retryAfter", cooldown));
+            }
+
+            String oldEmail = user.email;
+            String now = Security.isoNow();
+            app.db.exec("BEGIN IMMEDIATE");
+            try {
+                app.db.update("""
+                        UPDATE users SET email = ?, email_verified = 1, update_time = ?, version = version + 1
+                        WHERE id = ?
+                        """, newEmail, now, user.id);
+                app.db.update("""
+                        INSERT INTO email_change_log (user_id, old_email, new_email, ip, changed_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """, user.id, oldEmail, newEmail, ip, now);
+                app.db.update("DELETE FROM email_change_requests WHERE user_id = ?", user.id);
+                app.db.exec("COMMIT");
+            } catch (RuntimeException e) {
+                try { app.db.exec("ROLLBACK"); } catch (RuntimeException ignored) {}
+                throw e;
+            }
+            Auth.destroyOtherSessions(app.db, user.id, ctx.session.tokenHash);
+            AuthUser updated = Authz.authUser(app.db, app.db.one("SELECT * FROM users WHERE id = ?", user.id));
+            ctx.ok(Map.of("user", updated.toMap()));
+        });
+    }
+
+    private static long emailChangeCooldownSeconds(Database db, String ip) {
+        if (ip == null || ip.isBlank()) return 0;
+        Map<String, Object> row = db.one("""
+                SELECT changed_at FROM email_change_log WHERE ip = ? ORDER BY changed_at DESC LIMIT 1
+                """, ip);
+        if (row == null) return 0;
+        try {
+            long elapsed = Duration.between(Instant.parse(Authz.str(row.get("changed_at"))), Instant.now()).getSeconds();
+            return Math.max(0, 72 * 60 * 60 - elapsed);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static String formatWait(long seconds) {
+        long hours = Math.max(1, (seconds + 3599) / 3600);
+        return hours + " 小时";
     }
 
     private static Map<String, Object> counts(Database db, String userId) {

@@ -35,8 +35,11 @@ public final class Database implements AutoCloseable {
                 if (input == null) throw new IllegalStateException("缺少 schema.sql");
                 exec(new String(input.readAllBytes(), StandardCharsets.UTF_8));
             }
+            migrateUsersTable();
+            migrateTexturesTable();
             ensureColumn("users", "player_limit", "INTEGER NOT NULL DEFAULT 3");
-            exec("PRAGMA user_version = 3");
+            ensureColumn("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
+            exec("PRAGMA user_version = 4");
         } catch (Exception e) {
             throw new IllegalStateException("数据库初始化失败", e);
         }
@@ -55,6 +58,139 @@ public final class Database implements AutoCloseable {
             if (column.equalsIgnoreCase(Authz.str(info.get("name")))) return;
         }
         exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+    }
+
+    /**
+     * 旧库的 username 是 UNIQUE，无法直接 ALTER 删除；这里重建 users 表，
+     * 改为用户名可重复、邮箱仍唯一，并补上首次登录改密标记。
+     */
+    private void migrateUsersTable() {
+        ensureColumn("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
+        boolean usernameUnique = false;
+        for (Map<String, Object> index : query("PRAGMA index_list('users')")) {
+            if (Authz.num(index.get("unique")) == 0) continue;
+            String name = Authz.str(index.get("name"));
+            for (Map<String, Object> column : query("PRAGMA index_info('" + name.replace("'", "''") + "')")) {
+                if ("username".equalsIgnoreCase(Authz.str(column.get("name")))) {
+                    usernameUnique = true;
+                    break;
+                }
+            }
+            if (usernameUnique) break;
+        }
+        if (!usernameUnique) return;
+
+        exec("PRAGMA foreign_keys = OFF");
+        try {
+            exec("BEGIN IMMEDIATE");
+            exec("DROP TABLE IF EXISTS users_new");
+            exec("""
+                    CREATE TABLE users_new (
+                      id TEXT PRIMARY KEY,
+                      username TEXT NOT NULL,
+                      nickname TEXT,
+                      email TEXT UNIQUE,
+                      phone TEXT,
+                      qq TEXT,
+                      password TEXT NOT NULL,
+                      avatar_file_id TEXT,
+                      email_verified INTEGER NOT NULL DEFAULT 0,
+                      status TEXT NOT NULL DEFAULT 'ACTIVE',
+                      player_limit INTEGER NOT NULL DEFAULT 3,
+                      must_change_password INTEGER NOT NULL DEFAULT 0,
+                      tags TEXT NOT NULL DEFAULT '[]',
+                      fields TEXT NOT NULL DEFAULT '{}',
+                      version INTEGER NOT NULL DEFAULT 0,
+                      create_time TEXT NOT NULL,
+                      update_time TEXT NOT NULL,
+                      last_login_time TEXT,
+                      password_changed_time TEXT
+                    )
+                    """);
+            exec("""
+                    INSERT INTO users_new
+                    (id, username, nickname, email, phone, qq, password, avatar_file_id, email_verified,
+                     status, player_limit, must_change_password, tags, fields, version, create_time,
+                     update_time, last_login_time, password_changed_time)
+                    SELECT id, username, nickname, email, phone, qq, password, avatar_file_id, email_verified,
+                           status, player_limit, must_change_password, tags, fields, version, create_time,
+                           update_time, last_login_time, password_changed_time
+                    FROM users
+                    """);
+            exec("DROP TABLE users");
+            exec("ALTER TABLE users_new RENAME TO users");
+            exec("CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)");
+            exec("CREATE INDEX IF NOT EXISTS idx_users_create_time ON users(create_time)");
+            exec("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE)");
+            exec("COMMIT");
+            Log.info("已迁移 users 表：用户名允许重复，邮箱保持唯一");
+        } catch (RuntimeException e) {
+            try { exec("ROLLBACK"); } catch (RuntimeException ignored) {}
+            throw e;
+        } finally {
+            exec("PRAGMA foreign_keys = ON");
+        }
+    }
+
+    /**
+     * 旧库的 textures.hash 是全局 UNIQUE，导致不同账号无法各自上传同一张材质。
+     * 重建为 (hash, uploaded_by) 唯一，文件仍按 hash 共享。
+     */
+    private void migrateTexturesTable() {
+        boolean hashOnlyUnique = false;
+        for (Map<String, Object> index : query("PRAGMA index_list('textures')")) {
+            if (Authz.num(index.get("unique")) == 0) continue;
+            String name = Authz.str(index.get("name"));
+            List<Map<String, Object>> columns = query(
+                    "PRAGMA index_info('" + name.replace("'", "''") + "')");
+            if (columns.size() == 1 && "hash".equalsIgnoreCase(Authz.str(columns.get(0).get("name")))) {
+                hashOnlyUnique = true;
+                break;
+            }
+        }
+        if (hashOnlyUnique) {
+            exec("PRAGMA foreign_keys = OFF");
+            try {
+                exec("BEGIN IMMEDIATE");
+                exec("DROP TABLE IF EXISTS textures_new");
+                exec("""
+                        CREATE TABLE textures_new (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          hash TEXT NOT NULL,
+                          type TEXT NOT NULL,
+                          model TEXT NOT NULL DEFAULT 'classic',
+                          name TEXT NOT NULL,
+                          width INTEGER NOT NULL,
+                          height INTEGER NOT NULL,
+                          is_public INTEGER NOT NULL DEFAULT 1,
+                          uploaded_by TEXT,
+                          created_at TEXT NOT NULL,
+                          downloads INTEGER NOT NULL DEFAULT 0
+                        )
+                        """);
+                exec("""
+                        INSERT INTO textures_new
+                        (id, hash, type, model, name, width, height, is_public, uploaded_by, created_at, downloads)
+                        SELECT id, hash, type, model, name, width, height, is_public, uploaded_by, created_at, downloads
+                        FROM textures
+                        """);
+                exec("DROP TABLE textures");
+                exec("ALTER TABLE textures_new RENAME TO textures");
+                exec("CREATE INDEX IF NOT EXISTS idx_textures_public ON textures(is_public, created_at DESC)");
+                exec("CREATE INDEX IF NOT EXISTS idx_textures_owner ON textures(uploaded_by)");
+                exec("CREATE INDEX IF NOT EXISTS idx_textures_type ON textures(type, is_public)");
+                exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_textures_owner_hash ON textures(hash, uploaded_by)");
+                exec("COMMIT");
+                Log.info("已迁移 textures 表：允许不同账号上传同一材质文件");
+            } catch (RuntimeException e) {
+                try { exec("ROLLBACK"); } catch (RuntimeException ignored) {}
+                throw e;
+            } finally {
+                exec("PRAGMA foreign_keys = ON");
+            }
+        } else {
+            exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_textures_owner_hash ON textures(hash, uploaded_by)");
+        }
     }
 
     public synchronized int update(String sql, Object... params) {

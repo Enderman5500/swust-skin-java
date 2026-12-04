@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class Branding {
-    public static final long MAX_BYTES = 8L * 1024 * 1024;
+    public static final long MAX_BYTES = 256L * 1024 * 1024;
 
     private Branding() {
     }
@@ -19,7 +19,7 @@ public final class Branding {
 
     public static synchronized Image save(Config config, Database db, byte[] data) throws IOException {
         if (data == null || data.length == 0) throw Web.badRequest("请选择要上传的图片");
-        if (data.length > MAX_BYTES) throw new Web.HttpError(413, "payload_too_large", "图片不能超过 8MB");
+        if (data.length > MAX_BYTES) throw new Web.HttpError(413, "payload_too_large", "图片不能超过 256MB");
         Image image = inspect(data);
         String hash = Security.sha256(data);
         String filename = hash + image.extension();
@@ -40,8 +40,9 @@ public final class Branding {
     public static synchronized void remove(Config config, Database db) {
         List<String> banners = list(db);
         writeList(db, List.of());
+        String hero = heroFilename(db);
         for (String banner : banners) {
-            deleteFile(config.dataDir.resolve("branding"), banner);
+            if (!banner.equals(hero)) deleteFile(config.dataDir.resolve("branding"), banner);
         }
     }
 
@@ -50,6 +51,43 @@ public final class Branding {
         List<String> banners = list(db);
         if (!banners.remove(filename)) throw Web.notFound("图片不存在");
         writeList(db, banners);
+        if (!filename.equals(heroFilename(db))) deleteFile(config.dataDir.resolve("branding"), filename);
+    }
+
+    public static synchronized String saveHeroBackground(Config config, Database db, byte[] data) throws IOException {
+        if (data == null || data.length == 0) throw Web.badRequest("请选择要上传的图片");
+        if (data.length > MAX_BYTES) throw new Web.HttpError(413, "payload_too_large", "图片不能超过 256MB");
+        Image image = inspect(data);
+        String filename = Security.sha256(data) + image.extension();
+        Path dir = config.dataDir.resolve("branding");
+        Files.createDirectories(dir);
+        Path target = dir.resolve(filename).normalize();
+        if (!target.startsWith(dir.normalize())) throw Web.badRequest("图片文件名不合法");
+        if (!Files.exists(target)) Files.write(target, data);
+        String previous = heroFilename(db);
+        Settings.set(db, "home_hero_background", filename);
+        cleanupHeroFile(config, db, previous, filename);
+        return publicUrl(filename);
+    }
+
+    public static synchronized void removeHeroBackground(Config config, Database db) {
+        String previous = heroFilename(db);
+        Settings.set(db, "home_hero_background", "");
+        cleanupHeroFile(config, db, previous, "");
+    }
+
+    public static String heroBackgroundUrl(Database db) {
+        return publicUrl(heroFilename(db));
+    }
+
+    private static String heroFilename(Database db) {
+        String filename = Settings.get(db, "home_hero_background");
+        return publicUrl(filename) == null ? "" : filename;
+    }
+
+    private static void cleanupHeroFile(Config config, Database db, String filename, String keep) {
+        if (filename == null || filename.isBlank() || filename.equals(keep)) return;
+        if (list(db).contains(filename)) return;
         deleteFile(config.dataDir.resolve("branding"), filename);
     }
 

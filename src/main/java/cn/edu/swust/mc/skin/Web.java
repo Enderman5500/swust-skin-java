@@ -208,15 +208,32 @@ public final class Web {
 
         public byte[] body(int limit) throws IOException {
             String declared = exchange.getRequestHeaders().getFirst("Content-Length");
+            long declaredLength = -1;
             if (declared != null) {
                 try {
-                    if (Long.parseLong(declared) > limit) {
+                    declaredLength = Long.parseLong(declared.trim());
+                    if (declaredLength > limit) {
                         throw new HttpError(413, "payload_too_large", "上传内容过大");
                     }
                 } catch (NumberFormatException ignored) {
+                    declaredLength = -1;
                 }
             }
             try (InputStream input = exchange.getRequestBody()) {
+                // Nginx normally forwards a Content-Length. Allocate exactly once
+                // instead of letting readNBytes build many temporary chunks.
+                if (declaredLength >= 0 && declaredLength <= Integer.MAX_VALUE) {
+                    byte[] data = new byte[(int) declaredLength];
+                    int offset = 0;
+                    while (offset < data.length) {
+                        int read = input.read(data, offset, data.length - offset);
+                        if (read < 0) {
+                            throw new HttpError(400, "incomplete_body", "请求体不完整");
+                        }
+                        offset += read;
+                    }
+                    return data;
+                }
                 byte[] data = input.readNBytes(limit + 1);
                 if (data.length > limit) throw new HttpError(413, "payload_too_large", "上传内容过大");
                 return data;

@@ -8,9 +8,8 @@ function validateDimensions(width, height, type) {
     if ([64, 128, 256].includes(width) && (height === width || height * 2 === width)) return null;
     return '皮肤尺寸应为 64×64、64×32（或同比例高清尺寸）';
   }
-  if (width === 22 && height === 17) return null;
-  if ([64, 128, 256].includes(width) && height * 2 === width) return null;
-  return '披风尺寸应为 64×32（或同比例高清尺寸）';
+  if (width <= 2048 && height <= 1024 && width > 0 && height > 0) return null;
+  return '披风尺寸不能超过 2048×1024';
 }
 
 export async function render(root, ctx) {
@@ -21,7 +20,7 @@ export async function render(root, ctx) {
       <div>
         <p class="eyebrow">UPLOAD TEXTURE</p>
         <h1>上传材质</h1>
-        <p>支持 8 位 PNG 皮肤与披风，最大 4 MB。上传后即可在 3D 中预览并装备给角色。</p>
+        <p>支持 8 位 PNG 皮肤与披风；皮肤最大 4 MB，披风最大 20 MB。上传后即可在 3D 中预览并装备给角色。</p>
       </div>
       <div class="page-head-actions">
         <a class="btn btn-ghost" href="#/library">${icon('library')}去皮肤库</a>
@@ -34,7 +33,7 @@ export async function render(root, ctx) {
           <div class="dropzone-inner" data-dropzone-inner>
             <span class="dropzone-icon">${icon('upload')}</span>
             <h2>拖入一张 PNG，或者点击选择</h2>
-            <p>皮肤 64×64 / 64×32 · 披风 64×32 · 支持 128×128 与 256×256 高清</p>
+            <p>皮肤 64×64 / 64×32 · 披风最大 2048×1024 · 皮肤最大 4 MB / 披风最大 20 MB</p>
             <span class="btn btn-primary">${icon('image')}选择 PNG 文件</span>
           </div>
         </div>
@@ -134,8 +133,9 @@ export async function render(root, ctx) {
 
   async function inspectFile(file) {
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      setError('文件超过 4 MB 限制');
+    const limit = state.type === 'cape' ? 20 * 1024 * 1024 : 4 * 1024 * 1024;
+    if (file.size > limit) {
+      setError(`文件超过 ${state.type === 'cape' ? '20 MB' : '4 MB'} 限制`);
       return;
     }
     const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
@@ -184,7 +184,7 @@ export async function render(root, ctx) {
       inner.innerHTML = `
         <span class="dropzone-icon">${icon('upload')}</span>
         <h2>拖入一张 PNG，或者点击选择</h2>
-        <p>皮肤 64×64 / 64×32 · 披风 64×32 · 支持 128×128 与 256×256 高清</p>
+        <p>皮肤 64×64 / 64×32 · 披风最大 2048×1024 · 皮肤最大 4 MB / 披风最大 20 MB</p>
         <span class="btn btn-primary">${icon('image')}选择 PNG 文件</span>
       `;
       previewMeta.hidden = true;

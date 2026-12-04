@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { icon } from '../icons.js';
 import * as ui from '../ui.js';
+import { promptInitialPassword } from '../initial-password.js?v=20261117';
 
 let codeTimer = null;
 let codeCooldownUntil = 0;
@@ -269,10 +270,27 @@ export async function render(root, ctx) {
     try {
       const data = await api.post('/auth/login', { identifier, password });
       ctx.setAuth(data.user, data.csrfToken);
+      if (data.user.mustChangePassword) {
+        promptInitialPassword({
+          setAuth: ctx.setAuth,
+          csrfToken: data.csrfToken,
+          email: data.user.email,
+          onDone: () => {
+            location.hash = '#' + next;
+            location.reload();
+          },
+        });
+        return;
+      }
       // 登录态会改变顶部菜单项，整页刷新确保导航与权限状态一致
       location.hash = '#' + next;
       location.reload();
     } catch (error) {
+      if (error.code === 'username_ambiguous') {
+        form.elements.identifier.placeholder = '用户名对应多个账号，请输入邮箱';
+        form.elements.identifier.value = '';
+        form.elements.identifier.focus();
+      }
       showError(error.message);
       ui.setButtonLoading(button, false);
     }

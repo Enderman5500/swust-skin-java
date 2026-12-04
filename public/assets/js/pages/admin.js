@@ -393,12 +393,55 @@ async function renderPluginAdmin(main, ctx, plugin) {
   }
 }
 
+/**
+ * 最新材质按后台内容区宽度决定这一行展示的卡片数量，而不是固定 5 张把卡片拉宽。
+ */
+function mountResponsiveRecent(main, textures) {
+  const grid = main.querySelector('[data-recent-grid]');
+  if (!grid || !textures.length) return () => {};
+  const MIN_CARD = 180;
+  const GAP = 12;
+  let current = 0;
+  let timer = null;
+
+  const render = (mount = false) => {
+    if (!grid.isConnected) return;
+    const width = grid.clientWidth || grid.parentElement?.clientWidth || 0;
+    const columns = Math.max(
+      1,
+      Math.min(textures.length, Math.floor((width + GAP) / (MIN_CARD + GAP)))
+    );
+    if (columns === current) return;
+    current = columns;
+    grid.style.setProperty('--recent-columns', String(columns));
+    grid.innerHTML = textures
+      .slice(0, columns)
+      .map((texture) => textureCardHtml(texture, { compact: true }))
+      .join('');
+    if (mount) mountTextureCards(grid).catch(() => {});
+  };
+
+  render(false);
+  const onResize = () => {
+    if (!grid.isConnected) {
+      window.removeEventListener('resize', onResize);
+      return;
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => render(true), 120);
+  };
+  window.addEventListener('resize', onResize);
+  return () => {
+    window.removeEventListener('resize', onResize);
+    clearTimeout(timer);
+  };
+}
+
 async function renderOverview(main, ctx) {
   main.innerHTML = ui.loadingBlock('正在汇总社团数据…');
   try {
     const data = await api.get('/admin/stats');
-    const counts = data.counts;
-    main.innerHTML = `
+    const counts = data.counts;    main.innerHTML = `
       <section class="admin-page-head">
         <div>
           <p class="eyebrow">OVERVIEW</p>
@@ -449,15 +492,15 @@ async function renderOverview(main, ctx) {
         <div class="panel-head"><div><p class="eyebrow">LATEST TEXTURES</p><h3>最新材质</h3></div><a class="text-link" href="#/admin/textures">材质管理</a></div>
         ${
           data.recentTextures.length
-            ? `<div class="skin-grid admin-recent-grid">${data.recentTextures
-                .map((texture) => textureCardHtml(texture, { compact: true }))
-                .join('')}</div>`
+            ? `<div class="skin-grid admin-recent-grid" data-recent-grid></div>`
             : emptyTable('暂无材质')
         }
       </section>
     `;
+    const cleanupRecent = mountResponsiveRecent(main, data.recentTextures);
     bindTextureCards(main, (id) => openTextureDetail(ctx, id, { onChanged: () => ctx.navigate('/admin') }));
     await mountTextureCards(main);
+    return cleanupRecent;
   } catch (error) {
     main.innerHTML = ui.emptyState('概览加载失败', error.message, '<button class="btn btn-primary" data-retry>重试</button>');
     main.querySelector('[data-retry]')?.addEventListener('click', () => renderOverview(main, ctx));
@@ -723,7 +766,15 @@ async function renderTextures(main, ctx) {
                   </div>
                 </td>
                 <td data-label="类型">${ui.typeLabel(texture.type)} · ${ui.modelLabel(texture.model)}</td>
-                <td data-label="上传者">${ui.escapeHtml(texture.uploader?.username || '已注销')}</td>
+                <td data-label="上传者">
+                  <span class="texture-uploader" title="${ui.escapeHtml(texture.uploader?.username || '')}">
+                    ${ui.avatarHtml(texture.uploader?.nickname || texture.uploader?.username || '已注销', {
+                      size: '2xs',
+                      avatar: texture.uploader?.avatar,
+                    })}
+                    ${ui.escapeHtml(texture.uploader?.nickname || texture.uploader?.username || '已注销')}
+                  </span>
+                </td>
                 <td data-label="状态">${statusPill(texture.isPublic, '公开', '私有')}</td>
                 <td data-label="下载">${texture.downloads}</td>
                 <td data-label="上传时间">${ui.formatDate(texture.createdAt)}</td>
@@ -1124,10 +1175,19 @@ async function renderSettings(main, ctx) {
     : data.public?.homeBannerUrl
       ? [data.public.homeBannerUrl]
       : [];
+  const heroBackgroundUrl = data.public?.homeHeroBackgroundUrl || '';
+  const clampNumber = (value, fallback, min, max) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.max(min, Math.min(max, numeric));
+  };
+  const heroBackgroundOpacity = clampNumber(data.public?.homeHeroBackgroundOpacity, 65, 0, 100);
+  const heroBackgroundBlur = clampNumber(data.public?.homeHeroBackgroundBlur, 0, 0, 30);
+  const heroBackgroundOverlay = clampNumber(data.public?.homeHeroBackgroundOverlay, 55, 0, 100);
 
   main.innerHTML = `
     <section class="admin-page-head">
-      <div><p class="eyebrow">SETTINGS</p><h2>站点设置</h2><p>修改品牌文案、首页主图、注册开关与联机认证配置。</p></div>
+      <div><p class="eyebrow">SETTINGS</p><h2>站点设置</h2><p>修改品牌文案、首页主图与背景、注册开关与联机认证配置。</p></div>
     </section>
     <div class="admin-two-col settings-layout">
       <form class="panel form-stack" data-settings-form>
@@ -1188,7 +1248,38 @@ async function renderSettings(main, ctx) {
                 ? `<button class="btn btn-ghost danger-text" type="button" data-action="clear-banners">${icon('trash')}清空全部</button>`
                 : ''
             }
-            <p class="field-hint">最多 8 张，推荐 4:3 或 16:10 横图，支持 PNG / JPG / WebP，单张最大 8MB。多张图片会在首页自动循环滚动播放。</p>
+            <p class="field-hint">最多 8 张，推荐 4:3 或 16:10 横图，支持 PNG / JPG / WebP，单张最大 256MB。多张图片会在首页自动循环滚动播放。</p>
+          </div>
+        </div>
+        <div class="panel-head sub"><div><p class="eyebrow">HOME BACKGROUND</p><h3>首页背景</h3></div></div>
+        <div class="hero-bg-manager">
+          <div class="hero-bg-preview${heroBackgroundUrl ? '' : ' is-empty'}" data-hero-bg-preview
+            style="--preview-bg-opacity:${heroBackgroundOpacity / 100};--preview-bg-blur:${heroBackgroundBlur}px;--preview-bg-overlay:${heroBackgroundOverlay / 100}">
+            ${heroBackgroundUrl ? `<img src="${ui.escapeHtml(heroBackgroundUrl)}" alt="首页背景预览" />` : ''}
+            <span class="hero-bg-preview-label">${heroBackgroundUrl ? '当前背景' : '未上传背景，使用默认星图'}</span>
+          </div>
+          <div class="hero-bg-controls">
+            <div class="hero-bg-actions">
+              <label class="btn btn-ghost upload-button">${icon('upload')}${heroBackgroundUrl ? '更换背景' : '上传背景'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden data-hero-bg-file /></label>
+              ${
+                heroBackgroundUrl
+                  ? `<button class="btn btn-ghost danger-text" type="button" data-action="clear-hero-bg">${icon('trash')}移除背景</button>`
+                  : ''
+              }
+            </div>
+            <label class="hero-bg-range">
+              <span>图片透明度 <b data-hero-bg-value="opacity">${heroBackgroundOpacity}%</b></span>
+              <input type="range" name="home_hero_background_opacity" min="0" max="100" step="1" value="${heroBackgroundOpacity}" data-hero-bg-range="opacity" />
+            </label>
+            <label class="hero-bg-range">
+              <span>模糊度 <b data-hero-bg-value="blur">${heroBackgroundBlur}px</b></span>
+              <input type="range" name="home_hero_background_blur" min="0" max="30" step="1" value="${heroBackgroundBlur}" data-hero-bg-range="blur" />
+            </label>
+            <label class="hero-bg-range">
+              <span>暗色遮罩 <b data-hero-bg-value="overlay">${heroBackgroundOverlay}%</b></span>
+              <input type="range" name="home_hero_background_overlay" min="0" max="100" step="1" value="${heroBackgroundOverlay}" data-hero-bg-range="overlay" />
+            </label>
+            <p class="field-hint">支持 PNG / JPG / WebP，最大 256MB。背景会铺满首页首屏。透明度越低越暗，模糊度越高越柔；暗色遮罩用于保证文字可读性。</p>
           </div>
         </div>
         <div class="panel-head sub"><div><p class="eyebrow">ACCESS</p><h3>访问与联机</h3></div></div>
@@ -1237,8 +1328,8 @@ async function renderSettings(main, ctx) {
       bannerInput.value = '';
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      ui.toast('图片不能超过 8MB', 'error');
+    if (file.size > 256 * 1024 * 1024) {
+      ui.toast('图片不能超过 256MB', 'error');
       bannerInput.value = '';
       return;
     }
@@ -1292,6 +1383,68 @@ async function renderSettings(main, ctx) {
     }
   });
 
+  const heroBgPreview = main.querySelector('[data-hero-bg-preview]');
+  const heroBgRanges = [...main.querySelectorAll('[data-hero-bg-range]')];
+  const syncHeroBgPreview = () => {
+    if (!heroBgPreview) return;
+    for (const input of heroBgRanges) {
+      const kind = input.dataset.heroBgRange;
+      const value = Number(input.value) || 0;
+      if (kind === 'opacity') {
+        heroBgPreview.style.setProperty('--preview-bg-opacity', String(value / 100));
+      } else if (kind === 'blur') {
+        heroBgPreview.style.setProperty('--preview-bg-blur', `${value}px`);
+      } else if (kind === 'overlay') {
+        heroBgPreview.style.setProperty('--preview-bg-overlay', String(value / 100));
+      }
+      const label = main.querySelector(`[data-hero-bg-value="${kind}"]`);
+      if (label) label.textContent = kind === 'blur' ? `${value}px` : `${value}%`;
+    }
+  };
+  heroBgRanges.forEach((input) => input.addEventListener('input', syncHeroBgPreview));
+
+  const heroBgInput = main.querySelector('[data-hero-bg-file]');
+  heroBgInput?.addEventListener('change', async () => {
+    const file = heroBgInput.files[0];
+    if (!file) return;
+    heroBgInput.value = '';
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      ui.toast('请选择 PNG、JPG 或 WebP 图片', 'error');
+      return;
+    }
+    if (file.size > 256 * 1024 * 1024) {
+      ui.toast('图片不能超过 256MB', 'error');
+      return;
+    }
+    ui.toast('正在上传首页背景…', 'info');
+    try {
+      await api.upload('/admin/settings/hero-background', file, file.type);
+      ui.toast('首页背景已更新', 'success');
+      await renderSettings(main, ctx);
+      await ctx.refreshSite();
+    } catch (error) {
+      ui.toast(error.message, 'error');
+    }
+  });
+
+  main.querySelector('[data-action="clear-hero-bg"]')?.addEventListener('click', async () => {
+    const confirmed = await ui.confirmDialog({
+      title: '移除首页背景',
+      message: '移除后首页首屏会恢复默认星图背景，确定继续吗？',
+      confirmText: '移除',
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api.del('/admin/settings/hero-background');
+      ui.toast('首页背景已移除', 'success');
+      await renderSettings(main, ctx);
+      await ctx.refreshSite();
+    } catch (error) {
+      ui.toast(error.message, 'error');
+    }
+  });
+
   const form = main.querySelector('[data-settings-form]');
   const errorBox = main.querySelector('[data-settings-error]');
   form.addEventListener('submit', async (event) => {
@@ -1308,6 +1461,9 @@ async function renderSettings(main, ctx) {
         footer_text: form.elements.footer_text.value.trim(),
         icp_number: form.elements.icp_number.value.trim(),
         police_number: form.elements.police_number.value.trim(),
+        home_hero_background_opacity: Number(form.elements.home_hero_background_opacity.value),
+        home_hero_background_blur: Number(form.elements.home_hero_background_blur.value),
+        home_hero_background_overlay: Number(form.elements.home_hero_background_overlay.value),
         registration_open: form.elements.registration_open.checked,
         yggdrasil_enabled: form.elements.yggdrasil_enabled.checked,
       });

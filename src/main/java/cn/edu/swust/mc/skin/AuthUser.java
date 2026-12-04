@@ -16,6 +16,7 @@ public final class AuthUser {
     public String qq;
     public String avatarFileId;
     public boolean emailVerified;
+    public boolean mustChangePassword;
     public String status;
     public int playerLimit = 3;
     public String createTime;
@@ -52,6 +53,7 @@ public final class AuthUser {
         map.put("avatar", Avatars.url(avatarFileId));
         map.put("avatarFileId", avatarFileId);
         map.put("emailVerified", emailVerified);
+        map.put("mustChangePassword", mustChangePassword);
         map.put("status", status);
         map.put("playerLimit", playerLimit);
         map.put("roleIds", roleIds);

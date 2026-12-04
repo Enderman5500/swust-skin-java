@@ -32,7 +32,8 @@ public final class Textures {
 
     public static Map<String, Object> row(Database db, Object id) {
         return db.one("""
-                SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname
+                SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname,
+                       u.avatar_file_id AS uploader_avatar_file_id
                 FROM textures t LEFT JOIN users u ON u.id = t.uploaded_by
                 WHERE t.id = ?
                 """, id);
@@ -40,7 +41,8 @@ public final class Textures {
 
     public static Map<String, Object> byHash(Database db, String hash) {
         return db.one("""
-                SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname
+                SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname,
+                       u.avatar_file_id AS uploader_avatar_file_id
                 FROM textures t LEFT JOIN users u ON u.id = t.uploaded_by
                 WHERE t.hash = ?
                 """, hash);
@@ -73,6 +75,9 @@ public final class Textures {
             uploader.put("username", name.isEmpty() ? "已注销用户" : name);
             String nickname = Authz.str(row.get("uploader_nickname"));
             uploader.put("nickname", nickname.isEmpty() ? name : nickname);
+            String avatarFileId = Authz.str(row.get("uploader_avatar_file_id"));
+            uploader.put("avatarFileId", avatarFileId.isEmpty() ? null : avatarFileId);
+            uploader.put("avatar", Avatars.url(avatarFileId));
             map.put("uploader", uploader);
         }
         map.put("isMine", viewer != null && viewer.id.equals(Authz.str(uploaderId)));
@@ -153,7 +158,8 @@ public final class Textures {
         pageParams.add(perPage);
         pageParams.add(offset);
         List<Map<String, Object>> rows = db.query("""
-                SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname
+                SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname,
+                       u.avatar_file_id AS uploader_avatar_file_id
                 FROM textures t LEFT JOIN users u ON u.id = t.uploaded_by
                 %s ORDER BY %s LIMIT ? OFFSET ?
                 """.formatted(where, order), pageParams.toArray());
@@ -182,14 +188,16 @@ public final class Textures {
 
     public static PngInfo inspect(byte[] buffer, String type) {
         PngInfo info = readPngInfo(buffer);
-        if (info.width() > 256 || info.height() > 256) throw Web.badRequest("材质尺寸不能超过 256×256");
-        boolean scaled = (info.width() == 64 || info.width() == 128 || info.width() == 256)
-                && (info.height() == info.width() || info.height() * 2 == info.width());
         if ("skin".equals(type)) {
+            if (buffer.length > 4 * 1024 * 1024) throw Web.badRequest("皮肤文件不能超过 4MB");
+            if (info.width() > 256 || info.height() > 256) throw Web.badRequest("皮肤尺寸不能超过 256×256");
+            boolean scaled = (info.width() == 64 || info.width() == 128 || info.width() == 256)
+                    && (info.height() == info.width() || info.height() * 2 == info.width());
             if (!scaled) throw Web.badRequest("皮肤尺寸应为 64×64、64×32（或同比例高清尺寸）");
         } else if ("cape".equals(type)) {
-            if (!(info.width() == 22 && info.height() == 17) && !scaled) {
-                throw Web.badRequest("披风尺寸应为 64×32（或同比例高清尺寸）");
+            if (buffer.length > 20 * 1024 * 1024) throw Web.badRequest("披风文件不能超过 20MB");
+            if (info.width() > 2048 || info.height() > 1024) {
+                throw Web.badRequest("披风尺寸不能超过 2048×1024");
             }
         } else {
             throw Web.badRequest("未知的材质类型");
@@ -253,23 +261,16 @@ public final class Textures {
                                       Map<String, Object> input) throws IOException {
         PngInfo info = inspect(buffer, Authz.str(input.get("type")));
         String hash = Security.sha256(buffer);
-        Map<String, Object> existing = byHash(db, hash);
+        Map<String, Object> existing = db.one(
+                "SELECT * FROM textures WHERE hash = ? AND uploaded_by = ? LIMIT 1", hash, user.id);
         String type = Authz.str(input.get("type"));
         String model = Authz.str(input.get("model"));
         String name = Authz.str(input.get("name"));
         int isPublic = Authz.num(input.get("isPublic"));
         if (existing != null) {
-            if (!user.id.equals(Authz.str(existing.get("uploaded_by"))) && !Authz.bool(existing.get("is_public"))) {
-                throw Web.conflict("该材质已存在，但上传者将其设为私有");
-            }
-            if (user.id.equals(Authz.str(existing.get("uploaded_by")))) {
-                db.update("UPDATE textures SET name = ?, model = ?, is_public = ? WHERE id = ?",
-                        name, model, isPublic, existing.get("id"));
-                return new CreateResult(row(db, existing.get("id")), false, false);
-            }
-            db.update("INSERT OR IGNORE INTO closet_items (user_id, texture_id, created_at) VALUES (?, ?, ?)",
-                    user.id, existing.get("id"), Security.isoNow());
-            return new CreateResult(row(db, existing.get("id")), false, true);
+            db.update("UPDATE textures SET name = ?, model = ?, is_public = ? WHERE id = ?",
+                    name, model, isPublic, existing.get("id"));
+            return new CreateResult(row(db, existing.get("id")), false, false);
         }
         Path file = filePath(config, hash);
         Files.createDirectories(file.getParent());
@@ -351,7 +352,8 @@ public final class Textures {
         pageParams.add(offset);
         List<Map<String, Object>> rows = db.query("""
                 SELECT t.*, u.username AS uploader_name, u.nickname AS uploader_nickname,
-                  c.name AS closet_name, c.created_at AS collected_at
+                       u.avatar_file_id AS uploader_avatar_file_id,
+                       c.name AS closet_name, c.created_at AS collected_at
                 FROM closet_items c
                 JOIN textures t ON t.id = c.texture_id
                 LEFT JOIN users u ON u.id = t.uploaded_by
