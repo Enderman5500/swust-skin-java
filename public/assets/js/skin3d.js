@@ -26,6 +26,7 @@ export class SkinViewer {
     model = 'classic',
     autoRotate = true,
     angle = 0.55,
+    backEquipment = 'cape',
   } = {}) {
     const api = library();
     if (!api?.SkinViewer) throw new Error('skinview3d 未加载');
@@ -33,12 +34,12 @@ export class SkinViewer {
     this.canvas = canvas;
     this.initialAngle = angle;
     this.initialZoom = 0.86;
+    this._backEquipment = backEquipment === 'elytra' ? 'elytra' : 'cape';
     this.viewer = new api.SkinViewer({
       canvas,
       width: Math.max(1, canvas.clientWidth || 320),
       height: Math.max(1, canvas.clientHeight || 400),
       skin: skinUrl || undefined,
-      cape: capeUrl || undefined,
       model: model === 'slim' ? 'slim' : 'classic',
       autoRotate: false,
       enableRotate: true,
@@ -48,6 +49,16 @@ export class SkinViewer {
       fov: 46,
       zoom: this.initialZoom,
     });
+    if (capeUrl) {
+      Promise.resolve(this.viewer.loadCape(capeUrl, { backEquipment: this._backEquipment }))
+        .then(() => {
+          if (!this.viewer) return;
+          // loadCape 可能在用户切换之后才完成，这里以当前选择为准。
+          this.viewer.playerObject.backEquipment = this._backEquipment;
+          this.viewer.render();
+        })
+        .catch(() => {});
+    }
 
     this.viewer.autoRotateSpeed = 0.42;
     this.viewer.globalLight.intensity = 2.8;
@@ -76,6 +87,22 @@ export class SkinViewer {
 
   set autoRotate(value) {
     if (this.viewer) this.viewer.autoRotate = Boolean(value);
+  }
+
+  get backEquipment() {
+    return this._backEquipment;
+  }
+
+  setBackEquipment(value) {
+    this._backEquipment = value === 'elytra' ? 'elytra' : 'cape';
+    if (!this.viewer) return this._backEquipment;
+    this.viewer.playerObject.backEquipment = this._backEquipment;
+    this.viewer.render();
+    return this._backEquipment;
+  }
+
+  toggleBackEquipment() {
+    return this.setBackEquipment(this._backEquipment === 'elytra' ? 'cape' : 'elytra');
   }
 
   resize() {

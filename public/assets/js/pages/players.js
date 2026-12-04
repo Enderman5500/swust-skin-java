@@ -1,11 +1,13 @@
 import { api } from '../api.js';
 import { mountTextureCards, pickTexture } from '../components/texture.js';
 import { icon } from '../icons.js';
+import { SkinViewer } from '../skin3d.js';
 import * as ui from '../ui.js';
 
 function playerPreviewHtml(player) {
   return `
-    <div class="player-preview">
+    <div class="player-preview" data-player-material="${player.id}" role="button" tabindex="0"
+      aria-label="查看 ${ui.escapeHtml(player.name)} 的角色材质" title="查看角色材质">
       <canvas class="player-skin-canvas"
         data-skin-url="${ui.escapeHtml(player.skin?.url || '')}"
         data-skin-model="${ui.escapeHtml(player.skin?.model || player.model)}"
@@ -237,6 +239,93 @@ export async function render(root, ctx) {
     });
   }
 
+  function openPlayerMaterial(player) {
+    const fallbackSkinUrl =
+      player.model === 'slim' ? '/assets/default/alex.png' : '/assets/default/steve.png';
+    const skin = player.skin || {
+      name: player.model === 'slim' ? 'Alex' : 'Steve',
+      model: player.model,
+      url: fallbackSkinUrl,
+    };
+    const cape = player.cape || null;
+    const skinName = skin.isDefault ? `${skin.name}（默认）` : skin.name;
+    const capeName = cape ? ui.escapeHtml(cape.name) : '未装备';
+
+    const container = document.createElement('div');
+    container.className = 'player-material-detail';
+    container.innerHTML = `
+      <div class="detail-view">
+        <canvas class="viewer-canvas" data-player-material-viewer></canvas>
+        <div class="viewer-hint">拖动旋转 · 滚轮缩放 · 双击复位</div>
+        <div class="viewer-tools">
+          <button class="btn btn-ghost btn-sm" data-action="reset">复位视角</button>
+          ${
+            cape
+              ? '<button class="btn btn-ghost btn-sm" data-action="back-equipment" aria-pressed="false">切换为鞘翅</button>'
+              : ''
+          }
+          <button class="btn btn-ghost btn-sm" data-action="autorotate">暂停旋转</button>
+        </div>
+      </div>
+      <div class="player-material-caption">
+        <span>${icon('user')}皮肤 · ${ui.escapeHtml(skinName)}</span>
+        <span data-player-back-label>${icon('closet')}<span data-player-back-mode>披风</span> · ${capeName}</span>
+      </div>
+    `;
+
+    let viewer = null;
+    const modal = ui.openModal({
+      title: `${player.name} 的角色材质`,
+      content: container,
+      size: 'md',
+      onClose: () => viewer?.dispose(),
+      actions: [{ label: '完成', className: 'btn-primary' }],
+    });
+
+    const canvas = container.querySelector('[data-player-material-viewer]');
+    try {
+      viewer = new SkinViewer(canvas, {
+        skinUrl: skin.url || fallbackSkinUrl,
+        capeUrl: cape?.url || null,
+        model: skin.model || player.model,
+        autoRotate: true,
+        angle: cape ? 2.55 : 0.55,
+      });
+    } catch {
+      const fallback = document.createElement('canvas');
+      fallback.className = 'viewer-fallback';
+      canvas.replaceWith(fallback);
+      drawSkinCard(fallback, skin, { maxWidth: 320 }).catch(() => {});
+      fallback.insertAdjacentHTML(
+        'afterend',
+        '<p class="viewer-fallback-note">当前浏览器不支持 WebGL，已切换为 2D 皮肤预览。</p>'
+      );
+      container.querySelector('[data-action="back-equipment"]')?.remove();
+    }
+
+    container.querySelector('[data-action="reset"]')?.addEventListener('click', () => viewer?.reset());
+    const backButton = container.querySelector('[data-action="back-equipment"]');
+    const backMode = container.querySelector('[data-player-back-mode]');
+    backButton?.addEventListener('click', () => {
+      if (!viewer) return;
+      const mode = viewer.toggleBackEquipment();
+      const isElytra = mode === 'elytra';
+      backButton.textContent = isElytra ? '切换为披风' : '切换为鞘翅';
+      backButton.setAttribute('aria-pressed', isElytra ? 'true' : 'false');
+      backButton.classList.toggle('is-active', isElytra);
+      backButton.title = isElytra ? '当前显示为鞘翅模型' : '当前显示为披风模型';
+      if (backMode) backMode.textContent = isElytra ? '鞘翅' : '披风';
+    });
+    const rotateButton = container.querySelector('[data-action="autorotate"]');
+    rotateButton?.addEventListener('click', () => {
+      if (!viewer) return;
+      viewer.autoRotate = !viewer.autoRotate;
+      rotateButton.textContent = viewer.autoRotate ? '暂停旋转' : '继续旋转';
+    });
+
+    return modal;
+  }
+
   async function openAppearance(player) {
     let current = player;
     const content = document.createElement('div');
@@ -385,14 +474,38 @@ export async function render(root, ctx) {
         return;
       }
     }
+    const materialButton = event.target.closest('[data-player-material]');
+    if (materialButton) {
+      const player = playersById.get(Number(materialButton.dataset.playerMaterial));
+      if (player) openPlayerMaterial(player);
+      return;
+    }
     const copyButton = event.target.closest('[data-copy-uuid]');
     if (copyButton) {
       ui.copyText(copyButton.dataset.copyUuid, 'UUID 已复制');
+      return;
+    }
+    const card = event.target.closest('.player-card');
+    if (card && !event.target.closest('button, a, input, select, textarea')) {
+      const player = playersById.get(Number(card.dataset.player));
+      if (player) openPlayerMaterial(player);
     }
   };
+  const handleRootKeyDown = (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const preview = event.target.closest('[data-player-material][role="button"]');
+    if (!preview) return;
+    event.preventDefault();
+    const player = playersById.get(Number(preview.dataset.playerMaterial));
+    if (player) openPlayerMaterial(player);
+  };
   root.addEventListener('click', handleRootClick);
+  root.addEventListener('keydown', handleRootKeyDown);
 
   await load();
 
-  return () => root.removeEventListener('click', handleRootClick);
+  return () => {
+    root.removeEventListener('click', handleRootClick);
+    root.removeEventListener('keydown', handleRootKeyDown);
+  };
 }

@@ -1,0 +1,843 @@
+package cn.edu.swust.mc.skin.plugins.mcserverpanel;
+
+import cn.edu.swust.mc.skin.plugin.PluginContext;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Minecraft Java 服务端进程控制、日志与资源采样。 */
+final class ProcessManager {
+    private static final int LOG_LIMIT = 3000;
+    private static final String CONTAINER_IMAGE = "swust-mc-jre:21";
+    private static final String CONTAINER_LABEL = "swust.mc.managed";
+    private static final Pattern JOINED = Pattern.compile(":?\\s*([A-Za-z0-9_]{1,16}) joined the game");
+    private static final Pattern LEFT = Pattern.compile(":?\\s*([A-Za-z0-9_]{1,16}) (?:left the game|lost connection)");
+    private static final Pattern LIST = Pattern.compile(
+            "There are (\\d+) of a max of (\\d+) players online:?\\s*(.*)", Pattern.CASE_INSENSITIVE);
+
+    private final PluginContext context;
+    private final InstanceStore store;
+    private final MinecraftConfig config;
+    private final JavaManager java;
+    private final Map<String, Runtime> runtimes = new ConcurrentHashMap<>();
+    private volatile Boolean dockerReady;
+
+    ProcessManager(PluginContext context, InstanceStore store, MinecraftConfig config, JavaManager java) {
+        this.context = context;
+        this.store = store;
+        this.config = config;
+        this.java = java;
+    }
+
+    /** 站点重启后接管仍在运行的容器，避免出现面板看不到但端口仍被占用的情况。 */
+    synchronized void adoptExisting() {
+        if (!dockerAvailable()) return;
+        for (InstanceStore.Instance instance : store.list()) {
+            Runtime runtime = runtimes.get(instance.id());
+            if (runtime != null && runtime.isAlive()) continue;
+            String name = containerName(instance);
+            if (!dockerRunning(name)) continue;
+            try {
+                Runtime adopted = adopt(instance, name);
+                runtimes.put(instance.id(), adopted);
+                context.info("已接管运行中的容器：" + name);
+            } catch (Exception e) {
+                context.error("接管容器失败：" + name, e);
+            }
+        }
+    }
+
+    synchronized Map<String, Object> start(InstanceStore.Instance instance) throws IOException {
+        Runtime existing = runtimes.get(instance.id());
+        if (existing != null && existing.isAlive()) {
+            throw new IllegalStateException("实例已经在运行");
+        }
+        config.enforcePort(instance);
+        Path dir = store.dir(instance);
+        Files.createDirectories(dir);
+        if (dockerAvailable()) {
+            Runtime adopted = adoptIfRunning(instance);
+            if (adopted != null) {
+                throw new IllegalStateException("实例容器已经在运行，请刷新状态");
+            }
+            return startDocker(instance, dir);
+        }
+        List<String> args = splitCommand(instance.startup);
+        if (args.isEmpty()) throw new IllegalArgumentException("启动命令不能为空");
+        String selectedJava = instance.javaPath == null || instance.javaPath.isBlank()
+                ? java.defaultPath()
+                : instance.javaPath;
+        boolean javaCommand = isJava(args.get(0));
+        if (javaCommand && selectedJava != null && !selectedJava.isBlank()) {
+            args.set(0, selectedJava);
+        }
+        if (javaCommand) args = applyMemory(args, instance.maxMemoryMb);
+        List<String> command = new ArrayList<>();
+        List<String> cpus = affinityCpus(instance.cpuCores);
+        if (!cpus.isEmpty() && Files.isExecutable(Path.of("/usr/bin/taskset"))) {
+            command.add("/usr/bin/taskset");
+            command.add("-c");
+            command.add(String.join(",", cpus));
+        }
+        for (String arg : args) {
+            command.add(arg.replace("${PORT}", String.valueOf(instance.port()))
+                    .replace("${INSTANCE_DIR}", dir.toString())
+                    .replace("${MEMORY}", String.valueOf(instance.maxMemoryMb)));
+        }
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(dir.toFile());
+        builder.redirectErrorStream(true);
+        if (javaCommand && selectedJava != null && !selectedJava.isBlank()) {
+            Path parent = Path.of(selectedJava).getParent();
+            Path home = parent == null ? null : parent.getParent();
+            Path homeJava = home == null ? null : home.resolve("bin")
+                    .resolve(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")
+                            ? "java.exe" : "java");
+            if (homeJava != null && Files.isExecutable(homeJava)) {
+                builder.environment().put("JAVA_HOME", home.toString());
+            }
+        }
+        builder.environment().put("MC_INSTANCE_ID", instance.id());
+        builder.environment().put("MC_INSTANCE_NAME", instance.name());
+        builder.environment().put("MC_PORT", String.valueOf(instance.port()));
+        Runtime runtime = new Runtime(instance, builder.start());
+        runtimes.put(instance.id(), runtime);
+        runtime.begin();
+        context.info("实例 " + instance.name() + " 已启动，PID " + runtime.pid());
+        return runtime.status();
+    }
+
+    Map<String, Object> stop(String instanceId) {
+        Runtime runtime = requireRuntime(instanceId);
+        if (!runtime.isAlive()) return runtime.status();
+        runtime.command("stop");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (System.nanoTime() < deadline && runtime.isAlive()) {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        Map<String, Object> status = runtime.status();
+        status.put("stopping", runtime.isAlive());
+        return status;
+    }
+
+    Map<String, Object> restart(InstanceStore.Instance instance) throws IOException {
+        Runtime runtime = runtimes.get(instance.id());
+        if (runtime != null && runtime.isAlive()) {
+            runtime.command("stop");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (System.nanoTime() < deadline && runtime.isAlive()) {
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (runtime.isAlive()) {
+                throw new IllegalStateException("服务器未在 20 秒内停止，请使用强杀后再启动");
+            }
+        }
+        return start(instance);
+    }
+
+    Map<String, Object> kill(String instanceId) {
+        Runtime runtime = requireRuntime(instanceId);
+        if (!runtime.isAlive()) return runtime.status();
+        runtime.kill();
+        return runtime.status();
+    }
+
+    Map<String, Object> send(String instanceId, String command) {
+        Runtime runtime = requireRuntime(instanceId);
+        if (!runtime.isAlive()) throw new IllegalStateException("实例未运行");
+        String line = command == null ? "" : command.replace("\r", "").replace("\n", " ").trim();
+        if (line.isEmpty()) throw new IllegalArgumentException("指令不能为空");
+        if (line.length() > 500) throw new IllegalArgumentException("指令过长");
+        runtime.command(line);
+        runtime.append("> " + line, true);
+        return Map.of("sent", true, "command", line);
+    }
+
+    Map<String, Object> console(String instanceId, long after, boolean requestPlayers) {
+        Runtime runtime = runtimes.get(instanceId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (runtime == null) {
+            result.put("lines", List.of());
+            result.put("next", 0);
+            result.put("running", false);
+            result.put("players", List.of());
+            result.put("playerCount", 0);
+            result.put("maxPlayers", 0);
+            result.put("truncated", false);
+            return result;
+        }
+        if (requestPlayers && runtime.isAlive()) runtime.requestPlayers();
+        LogSlice slice = runtime.logs(after);
+        result.put("lines", slice.lines);
+        result.put("next", slice.next);
+        result.put("running", runtime.isAlive());
+        result.put("pid", runtime.pid());
+        result.put("players", List.copyOf(runtime.players));
+        result.put("playerCount", runtime.players.size());
+        result.put("maxPlayers", runtime.maxPlayers);
+        result.put("truncated", slice.truncated);
+        result.put("status", runtime.status());
+        return result;
+    }
+
+    Map<String, Object> status(String instanceId) {
+        Runtime runtime = runtimes.get(instanceId);
+        if (runtime == null) {
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("running", false);
+            empty.put("pid", 0);
+            empty.put("uptimeMs", 0);
+            empty.put("cpu", 0);
+            empty.put("memory", 0);
+            empty.put("players", List.of());
+            empty.put("playerCount", 0);
+            empty.put("maxPlayers", 0);
+            return empty;
+        }
+        return runtime.status();
+    }
+
+    boolean isRunning(String instanceId) {
+        Runtime runtime = runtimes.get(instanceId);
+        return runtime != null && runtime.isAlive();
+    }
+
+    void remove(String instanceId) {
+        Runtime runtime = runtimes.get(instanceId);
+        if (runtime != null && runtime.isAlive()) {
+            throw new IllegalStateException("实例正在运行，请先停止或强杀");
+        }
+        if (dockerAvailable()) {
+            InstanceStore.Instance instance = store.find(instanceId);
+            if (instance != null) {
+                String name = containerName(instance);
+                if (dockerRunning(name)) throw new IllegalStateException("实例容器正在运行，请先停止或强杀");
+                if (dockerExists(name)) dockerOutput("rm", "-f", name);
+            }
+        }
+        runtimes.remove(instanceId);
+    }
+
+    synchronized void shutdownAll() {
+        for (Runtime runtime : runtimes.values()) {
+            if (!runtime.isAlive()) continue;
+            try {
+                runtime.command("stop");
+            } catch (Exception ignored) {
+            }
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < deadline) {
+            if (runtimes.values().stream().noneMatch(Runtime::isAlive)) return;
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        for (Runtime runtime : runtimes.values()) {
+            if (runtime.isAlive()) runtime.kill();
+        }
+    }
+
+    private Map<String, Object> startDocker(InstanceStore.Instance instance, Path dir) throws IOException {
+        String name = containerName(instance);
+        if (dockerExists(name)) {
+            if (dockerRunning(name)) throw new IllegalStateException("实例容器已经在运行");
+            dockerOutput("rm", "-f", name);
+        }
+        List<String> args = splitCommand(instance.startup);
+        if (args.isEmpty()) throw new IllegalArgumentException("启动命令不能为空");
+        Path javaHome = javaHome(instance);
+        boolean javaCommand = isJava(args.get(0));
+        if (javaCommand) {
+            args.set(0, javaHome == null ? "java" : "/opt/java/bin/java");
+            args = applyMemory(args, instance.maxMemoryMb);
+        }
+        for (int i = 0; i < args.size(); i++) {
+            args.set(i, args.get(i)
+                    .replace("${PORT}", String.valueOf(instance.port()))
+                    .replace("${INSTANCE_DIR}", "/server")
+                    .replace("${MEMORY}", String.valueOf(instance.maxMemoryMb)));
+        }
+
+        int uid = 0;
+        int gid = 0;
+        try {
+            uid = ((Number) Files.getAttribute(dir, "unix:uid")).intValue();
+            gid = ((Number) Files.getAttribute(dir, "unix:gid")).intValue();
+        } catch (Exception ignored) {
+        }
+
+        List<String> command = new ArrayList<>();
+        command.add(dockerBinary());
+        command.add("run");
+        command.add("--rm");
+        command.add("-i");
+        command.add("--name");
+        command.add(name);
+        command.add("--hostname");
+        command.add(instance.id());
+        command.add("--label");
+        command.add(CONTAINER_LABEL + "=true");
+        command.add("--label");
+        command.add("swust.mc.instance=" + instance.id());
+        command.add("--workdir");
+        command.add("/server");
+        if (uid > 0) {
+            command.add("--user");
+            command.add(uid + ":" + gid);
+        }
+        command.add("--cpus");
+        command.add(String.valueOf(Math.max(1, instance.cpuCores)));
+        int containerMemory = instance.maxMemoryMb + Math.max(256, instance.maxMemoryMb / 5);
+        command.add("--memory");
+        command.add(containerMemory + "m");
+        command.add("--memory-swap");
+        command.add(containerMemory + "m");
+        command.add("--pids-limit");
+        command.add("1024");
+        command.add("--security-opt");
+        command.add("no-new-privileges");
+        command.add("--stop-timeout");
+        command.add("30");
+        command.add("-v");
+        command.add(dir.toAbsolutePath().normalize() + ":/server");
+        if (javaHome != null) {
+            command.add("-v");
+            command.add(javaHome.toAbsolutePath().normalize() + ":/opt/java:ro");
+        }
+        command.add("-e");
+        command.add("HOME=/server");
+        command.add("-e");
+        command.add("TMPDIR=/tmp");
+        command.add("-e");
+        command.add("LANG=C.UTF-8");
+        command.add("-e");
+        command.add("MC_INSTANCE_ID=" + instance.id());
+        command.add("-e");
+        command.add("MC_INSTANCE_NAME=" + instance.name());
+        command.add("-e");
+        command.add("MC_PORT=" + instance.port());
+        if (javaHome != null) {
+            command.add("-e");
+            command.add("JAVA_HOME=/opt/java");
+            command.add("-e");
+            command.add("PATH=/opt/java/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        }
+        for (InstanceStore.PortBinding binding : instance.bindings()) {
+            command.add("-p");
+            command.add(binding.port() + ":" + binding.port() + "/" + binding.protocol());
+        }
+        command.add(CONTAINER_IMAGE);
+        command.addAll(args);
+
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.redirectErrorStream(true);
+        Process process = builder.start();
+        Runtime runtime = new Runtime(instance, process, name, false, System.currentTimeMillis());
+        runtimes.put(instance.id(), runtime);
+        runtime.begin();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+        while (!runtime.isAlive() && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        context.info("实例 " + instance.name() + " 已启动，Docker 容器 " + name);
+        return runtime.status();
+    }
+
+    private Runtime adoptIfRunning(InstanceStore.Instance instance) {
+        String name = containerName(instance);
+        if (!dockerRunning(name)) return null;
+        try {
+            Runtime adopted = adopt(instance, name);
+            runtimes.put(instance.id(), adopted);
+            return adopted;
+        } catch (IOException e) {
+            throw new IllegalStateException("实例容器已在运行，但接入控制台失败：" + e.getMessage(), e);
+        }
+    }
+
+    private Runtime adopt(InstanceStore.Instance instance, String name) throws IOException {
+        long startedAt = System.currentTimeMillis();
+        String started = dockerOutput("inspect", "--format", "{{.State.StartedAt}}", name);
+        if (!started.isBlank()) {
+            try {
+                startedAt = Instant.parse(started).toEpochMilli();
+            } catch (Exception ignored) {
+            }
+        }
+        Process attach = new ProcessBuilder(dockerBinary(), "attach", "--sig-proxy=false", name)
+                .redirectErrorStream(true)
+                .start();
+        Runtime runtime = new Runtime(instance, attach, name, true, startedAt);
+        String history = dockerOutput("logs", "--tail", "200", name);
+        if (!history.isBlank()) {
+            for (String line : history.split("\\R")) runtime.append(line, false);
+        }
+        runtime.begin();
+        return runtime;
+    }
+
+    private boolean dockerAvailable() {
+        Boolean cached = dockerReady;
+        if (cached != null) return cached;
+        String output = dockerOutput("version", "--format", "{{.Server.Version}}");
+        boolean ready = !output.isBlank();
+        dockerReady = ready;
+        if (!ready) context.warn("Docker 不可用，实例将回退为宿主机进程模式");
+        return ready;
+    }
+
+    private boolean dockerRunning(String name) {
+        return "true".equalsIgnoreCase(dockerOutput("inspect", "--format", "{{.State.Running}}", name));
+    }
+
+    private boolean dockerExists(String name) {
+        return !dockerOutput("inspect", "--format", "{{.Id}}", name).isBlank();
+    }
+
+    private long dockerPid(String name) {
+        try {
+            return Long.parseLong(dockerOutput("inspect", "--format", "{{.State.Pid}}", name).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String containerName(InstanceStore.Instance instance) {
+        return "swust-" + instance.id();
+    }
+
+    private Path javaHome(InstanceStore.Instance instance) {
+        String selected = instance.javaPath == null || instance.javaPath.isBlank()
+                ? java.defaultPath()
+                : instance.javaPath;
+        if (selected == null || selected.isBlank()) return null;
+        try {
+            Path bin = Path.of(selected).toRealPath();
+            Path home = bin.getParent() == null ? null : bin.getParent().getParent();
+            Path homeBin = home == null ? null : home.resolve("bin").resolve("java");
+            return homeBin != null && Files.isExecutable(homeBin) ? home : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String dockerBinary() {
+        return Files.isExecutable(Path.of("/usr/bin/docker")) ? "/usr/bin/docker" : "docker";
+    }
+
+    private String dockerOutput(String... args) {
+        List<String> command = new ArrayList<>();
+        command.add(dockerBinary());
+        command.addAll(List.of(args));
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            Process process = builder.start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return "";
+            }
+            return process.exitValue() == 0 ? output : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private Runtime requireRuntime(String instanceId) {
+        Runtime runtime = runtimes.get(instanceId);
+        if (runtime == null) throw new IllegalStateException("实例尚未启动");
+        return runtime;
+    }
+
+    private static boolean isJava(String executable) {
+        String name = Path.of(executable).getFileName().toString().toLowerCase(Locale.ROOT);
+        return "java".equals(name) || "java.exe".equals(name) || "javaw".equals(name) || "javaw.exe".equals(name);
+    }
+
+    private static List<String> applyMemory(List<String> args, int maxMemoryMb) {
+        List<String> result = new ArrayList<>(args);
+        String xmx = "-Xmx" + Math.max(256, maxMemoryMb) + "M";
+        for (int i = 1; i < result.size(); i++) {
+            if (result.get(i).startsWith("-Xmx")) {
+                result.set(i, xmx);
+                return result;
+            }
+        }
+        result.add(1, xmx);
+        return result;
+    }
+
+    private static List<String> affinityCpus(int count) {
+        if (count < 1 || System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            return List.of();
+        }
+        try {
+            String status = Files.readString(Path.of("/proc/self/status"));
+            String allowed = null;
+            for (String line : status.split("\n")) {
+                if (line.startsWith("Cpus_allowed_list:")) {
+                    allowed = line.substring(line.indexOf(':') + 1).trim();
+                    break;
+                }
+            }
+            if (allowed == null || allowed.isBlank()) return List.of();
+            List<Integer> cpus = new ArrayList<>();
+            for (String part : allowed.split(",")) {
+                String value = part.trim();
+                int dash = value.indexOf('-');
+                if (dash > 0) {
+                    int start = Integer.parseInt(value.substring(0, dash));
+                    int end = Integer.parseInt(value.substring(dash + 1));
+                    for (int cpu = start; cpu <= end && cpus.size() < count; cpu++) cpus.add(cpu);
+                } else if (!value.isEmpty() && cpus.size() < count) {
+                    cpus.add(Integer.parseInt(value));
+                }
+                if (cpus.size() >= count) break;
+            }
+            return cpus.stream().map(String::valueOf).toList();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private static List<String> splitCommand(String command) {
+        List<String> result = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean single = false;
+        boolean doubleQuote = false;
+        boolean escaped = false;
+        for (int i = 0; i < command.length(); i++) {
+            char ch = command.charAt(i);
+            if (escaped) {
+                current.append(ch);
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\' && !single) {
+                escaped = true;
+                continue;
+            }
+            if (ch == '\'' && !doubleQuote) {
+                single = !single;
+                continue;
+            }
+            if (ch == '"' && !single) {
+                doubleQuote = !doubleQuote;
+                continue;
+            }
+            if (Character.isWhitespace(ch) && !single && !doubleQuote) {
+                if (!current.isEmpty()) {
+                    result.add(current.toString());
+                    current.setLength(0);
+                }
+                continue;
+            }
+            current.append(ch);
+        }
+        if (!current.isEmpty()) result.add(current.toString());
+        return result;
+    }
+
+    private final class Runtime {
+        final InstanceStore.Instance instance;
+        final String containerName;
+        final boolean adopted;
+        final long startedAt;
+        final Deque<Map<String, Object>> lines = new ArrayDeque<>();
+        final AtomicLong sequence = new AtomicLong();
+        final Set<String> players = ConcurrentHashMap.newKeySet();
+        Process process;
+        volatile int maxPlayers;
+        volatile long lastPlayerRequest;
+        BufferedWriter stdin;
+        volatile long lastCpuTicks = -1;
+        volatile long lastCpuAt;
+        volatile double cpu;
+        volatile long memory;
+
+        Runtime(InstanceStore.Instance instance, Process process) {
+            this(instance, process, null, false, System.currentTimeMillis());
+        }
+
+        Runtime(InstanceStore.Instance instance, Process process, String containerName,
+                boolean adopted, long startedAt) {
+            this.instance = instance;
+            this.process = process;
+            this.containerName = containerName;
+            this.adopted = adopted;
+            this.startedAt = startedAt;
+        }
+
+        void begin() {
+            stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+            Thread.ofVirtual().name("mc-console-" + instance.id()).start(this::readLoop);
+            if (containerName != null) {
+                Thread.ofVirtual().name("mc-container-watch-" + instance.id()).start(() -> {
+                    try {
+                        // 容器从 docker run 到进入 running 有一小段启动窗口。
+                        Thread.sleep(1500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    while (isAlive()) {
+                        try {
+                            Thread.sleep(1000);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
+                    append("[面板] Docker 容器已停止", true);
+                    players.clear();
+                });
+            } else {
+                Thread.ofVirtual().name("mc-wait-" + instance.id()).start(() -> {
+                    int code = 127;
+                    try {
+                        code = process.waitFor();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    append("[面板] 进程已退出，退出码 " + code, true);
+                    players.clear();
+                });
+            }
+        }
+
+        void readLoop() {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    append(line, false);
+                    parsePlayers(line);
+                }
+            } catch (IOException e) {
+                if (isAlive()) append("[面板] 读取控制台失败：" + e.getMessage(), true);
+            }
+        }
+
+        void append(String text, boolean system) {
+            String clean = text == null ? "" : text;
+            if (clean.length() > 8000) clean = clean.substring(0, 8000) + "…";
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("seq", sequence.getAndIncrement());
+            line.put("time", System.currentTimeMillis());
+            line.put("text", clean);
+            line.put("system", system);
+            synchronized (lines) {
+                lines.addLast(line);
+                while (lines.size() > LOG_LIMIT) lines.removeFirst();
+            }
+        }
+
+        void parsePlayers(String line) {
+            if (line == null) return;
+            Matcher joined = JOINED.matcher(line);
+            if (joined.find()) {
+                players.add(joined.group(1));
+                return;
+            }
+            Matcher left = LEFT.matcher(line);
+            if (left.find()) {
+                players.remove(left.group(1));
+                return;
+            }
+            Matcher list = LIST.matcher(line);
+            if (list.find()) {
+                maxPlayers = Integer.parseInt(list.group(2));
+                players.clear();
+                String names = list.group(3).strip();
+                if (!names.isEmpty()) {
+                    for (String name : names.split(",")) {
+                        String clean = name.replaceAll("§.", "").trim();
+                        if (!clean.isEmpty()) players.add(clean);
+                    }
+                }
+            }
+        }
+
+        void requestPlayers() {
+            long now = System.currentTimeMillis();
+            if (!isAlive() || now - lastPlayerRequest < 15000) return;
+            lastPlayerRequest = now;
+            command("list");
+        }
+
+        void command(String command) {
+            try {
+                if (stdin == null) throw new IOException("控制台尚未就绪");
+                stdin.write(command);
+                stdin.newLine();
+                stdin.flush();
+            } catch (IOException e) {
+                throw new IllegalStateException("写入服务器控制台失败：" + e.getMessage());
+            }
+        }
+
+        void kill() {
+            if (containerName != null) {
+                dockerOutput("kill", containerName);
+                dockerOutput("rm", "-f", containerName);
+                if (process != null) process.destroyForcibly();
+                append("[面板] 已强制结束 Docker 容器", true);
+                players.clear();
+                return;
+            }
+            try {
+                process.descendants().sorted(Comparator.reverseOrder()).forEach(ProcessHandle::destroyForcibly);
+            } catch (Exception ignored) {
+            }
+            process.destroyForcibly();
+            try {
+                process.waitFor(3, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            append("[面板] 已强制结束进程", true);
+            players.clear();
+        }
+
+        boolean isAlive() {
+            if (containerName != null) return dockerRunning(containerName);
+            return process.isAlive();
+        }
+
+        long pid() {
+            if (containerName != null) return dockerPid(containerName);
+            return process.pid();
+        }
+
+        LogSlice logs(long after) {
+            List<Map<String, Object>> result = new ArrayList<>();
+            long first;
+            long next;
+            synchronized (lines) {
+                first = lines.isEmpty() ? sequence.get() : (long) lines.getFirst().get("seq");
+                next = sequence.get();
+                for (Map<String, Object> line : lines) {
+                    if ((long) line.get("seq") >= after) result.add(line);
+                }
+            }
+            return new LogSlice(result, next, after < first && after > 0);
+        }
+
+        Map<String, Object> status() {
+            boolean alive = isAlive();
+            sample();
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("running", alive);
+            map.put("pid", alive ? pid() : 0);
+            if (containerName != null) {
+                map.put("runtime", "docker");
+                map.put("container", containerName);
+            } else {
+                map.put("runtime", "host");
+            }
+            map.put("startedAt", Instant.ofEpochMilli(startedAt).toString());
+            map.put("uptimeMs", alive ? System.currentTimeMillis() - startedAt : 0);
+            map.put("cpu", Math.round(cpu * 10.0) / 10.0);
+            map.put("memory", alive ? memory : 0);
+            map.put("maxMemory", (long) instance.maxMemoryMb * 1024 * 1024);
+            map.put("players", List.copyOf(players));
+            map.put("playerCount", players.size());
+            map.put("maxPlayers", maxPlayers);
+            return map;
+        }
+
+        private void sample() {
+            if (!isAlive()) {
+                cpu = 0;
+                memory = 0;
+                return;
+            }
+            long now = System.currentTimeMillis();
+            try {
+                Path proc = Path.of("/proc", String.valueOf(pid()));
+                if (Files.isDirectory(proc)) {
+                    List<String> statLines = Files.readAllLines(proc.resolve("stat"), StandardCharsets.UTF_8);
+                    if (!statLines.isEmpty()) {
+                        String stat = statLines.get(0);
+                        int close = stat.lastIndexOf(')');
+                        if (close > 0) {
+                            String[] fields = stat.substring(close + 2).trim().split("\\s+");
+                            if (fields.length > 12) {
+                                long ticks = Long.parseLong(fields[11]) + Long.parseLong(fields[12]);
+                                if (lastCpuTicks >= 0 && lastCpuAt > 0 && now > lastCpuAt) {
+                                    long deltaTicks = Math.max(0, ticks - lastCpuTicks);
+                                    double seconds = (now - lastCpuAt) / 1000.0;
+                                    cpu = deltaTicks / 100.0 / seconds * 100.0;
+                                }
+                                lastCpuTicks = ticks;
+                                lastCpuAt = now;
+                            }
+                        }
+                    }
+                    for (String line : Files.readAllLines(proc.resolve("status"), StandardCharsets.UTF_8)) {
+                        if (line.startsWith("VmRSS:")) {
+                            String[] parts = line.trim().split("\\s+");
+                            if (parts.length >= 2) memory = Long.parseLong(parts[1]) * 1024;
+                            break;
+                        }
+                    }
+                } else {
+                    ProcessHandle.Info info = process.info();
+                    long total = info.totalCpuDuration().orElse(Duration.ZERO).toMillis();
+                    if (lastCpuTicks >= 0 && lastCpuAt > 0 && now > lastCpuAt) {
+                        cpu = (total - lastCpuTicks) / (double) (now - lastCpuAt) * 100.0;
+                    }
+                    lastCpuTicks = total;
+                    lastCpuAt = now;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private record LogSlice(List<Map<String, Object>> lines, long next, boolean truncated) {
+    }
+}

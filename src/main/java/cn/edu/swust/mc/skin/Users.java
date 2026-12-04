@@ -68,32 +68,16 @@ public final class Users {
     }
 
     private static void ensureUniqueIdentity(Database db, String username, String email, String excludeId) {
-        List<String> conditions = new ArrayList<>();
-        List<Object> params = new ArrayList<>();
-        if (username != null && !username.isEmpty()) {
-            conditions.add("username = ? COLLATE NOCASE");
-            params.add(username);
-        }
-        if (email != null && !email.isEmpty()) {
-            conditions.add("email = ? COLLATE NOCASE");
-            params.add(email);
-        }
-        if (conditions.isEmpty()) return;
-        String sql = "SELECT id, username, email FROM users WHERE (" + String.join(" OR ", conditions) + ")";
-        if (excludeId != null) {
-            sql += " AND id <> ?";
-            params.add(excludeId);
-        }
-        Map<String, Object> duplicate = db.one(sql, params.toArray());
-        if (duplicate == null) return;
-        if (username != null && username.equalsIgnoreCase(Authz.str(duplicate.get("username")))) {
-            throw Web.conflict("用户名已存在");
-        }
-        throw Web.conflict("邮箱已存在");
+        if (email == null || email.isEmpty()) return;
+        String sql = "SELECT id FROM users WHERE email = ? COLLATE NOCASE";
+        if (excludeId != null) sql += " AND id <> ?";
+        Map<String, Object> duplicate = excludeId == null
+                ? db.one(sql, email)
+                : db.one(sql, email, excludeId);
+        if (duplicate != null) throw Web.conflict("邮箱已存在");
     }
 
     private static void validateProfile(String username, String email, String phone, String qq) {
-        if (!Security.validUsername(username)) throw Web.badRequest("用户名需为 3–16 位字母、数字或下划线");
         if (!Security.validEmail(email)) throw Web.badRequest("邮箱格式不正确");
         if (phone != null && !phone.isEmpty() && !phone.matches("^1[3-9]\\d{9}$")) {
             throw Web.badRequest("手机号格式不正确");
@@ -123,6 +107,7 @@ public final class Users {
         String phone = Security.sanitize(Authz.str(input.get("phone")), 20);
         String qq = Security.sanitize(Authz.str(input.get("qq")), 20);
         String password = Authz.str(input.get("password"));
+        if (!Security.validUsername(username)) throw Web.badRequest("用户名需为 3–16 位字母、数字或下划线");
         validateProfile(username, email, phone, qq);
         String passwordError = Security.validatePassword(password);
         if (passwordError != null) throw Web.badRequest(passwordError);
@@ -162,6 +147,9 @@ public final class Users {
         String email = input.containsKey("email") ? Authz.str(input.get("email")).trim().toLowerCase() : user.email;
         String phone = input.containsKey("phone") ? Security.sanitize(Authz.str(input.get("phone")), 20) : user.phone;
         String qq = input.containsKey("qq") ? Security.sanitize(Authz.str(input.get("qq")), 20) : user.qq;
+        if (!username.equals(user.username) && !Security.validUsername(username)) {
+            throw Web.badRequest("用户名需为 3–16 位字母、数字或下划线");
+        }
         validateProfile(username, email, phone, qq);
         ensureUniqueIdentity(db, username, email, user.id);
         int emailVerified = input.containsKey("emailVerified")

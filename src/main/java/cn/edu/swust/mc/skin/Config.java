@@ -22,7 +22,7 @@ public final class Config {
     public final boolean trustProxy;
     public final boolean seedDemo;
     public final long jsonLimit = 1024 * 1024;
-    public final long textureLimit = 4 * 1024 * 1024;
+    public final long textureLimit = 20 * 1024 * 1024;
     public final long pluginLimit = 32 * 1024 * 1024;
     public final String adminUsername;
     public final String adminEmail;

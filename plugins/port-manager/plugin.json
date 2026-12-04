@@ -1,0 +1,18 @@
+{
+  "id": "port-manager",
+  "name": "端口管理",
+  "version": "1.0.3",
+  "description": "查看服务器监听端口，批量开放连续 TCP/UDP 端口，并用备注和 MC 标记控制 Minecraft 实例可用端口。",
+  "author": "星空社技术组",
+  "mainClass": "cn.edu.swust.mc.skin.plugins.portmanager.PortManagerPlugin",
+  "client": "client.mjs",
+  "enabledByDefault": true,
+  "adminNav": [
+    {
+      "title": "端口管理",
+      "category": "服务器管理",
+      "icon": "server",
+      "order": 20
+    }
+  ]
+}

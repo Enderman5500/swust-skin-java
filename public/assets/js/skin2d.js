@@ -71,7 +71,7 @@ function paintPlaceholder(ctx, unit) {
   rect(8, 30, 4, 2, '#222a32');
 }
 
-export async function drawSkinCard(canvas, texture, { maxWidth = 220 } = {}) {
+export async function drawSkinCard(canvas, texture, { maxWidth = 220, threeD = true } = {}) {
   const width = Math.max(80, Math.min(maxWidth, canvas.clientWidth || 160));
   const unit = Math.max(2, Math.round(width / 16));
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -166,7 +166,7 @@ export async function drawSkinCard(canvas, texture, { maxWidth = 220 } = {}) {
   }
 
   // 先用 2D 立即显示，再异步替换为同一 skinview3d 渲染的正面缩略图。
-  drawSkin3DCard(canvas, texture, { maxWidth }).catch(() => {});
+  if (threeD) drawSkin3DCard(canvas, texture, { maxWidth }).catch(() => {});
 }
 
 export async function drawCapePreview(canvas, url, { maxWidth = 220 } = {}) {

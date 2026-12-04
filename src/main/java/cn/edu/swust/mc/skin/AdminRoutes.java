@@ -51,7 +51,7 @@ public final class AdminRoutes {
             data.put("recentUsers", Users.page(db, Map.of("page", "1", "size", "6")).get("items"));
             Map<String, String> textureQuery = new LinkedHashMap<>();
             textureQuery.put("scope", "admin");
-            textureQuery.put("perPage", "5");
+            textureQuery.put("perPage", "24");
             textureQuery.put("page", "1");
             data.put("recentTextures", Textures.list(db, ctx.user, textureQuery).get("items"));
             data.put("recentPlayers", Players.adminPage(db, Map.of("size", "5", "page", "1")).get("items"));
@@ -115,6 +115,19 @@ public final class AdminRoutes {
         router.delete("/api/admin/settings/banner/:file", ctx -> {
             Auth.requirePermission(ctx, "system:setting:edit");
             Branding.remove(app.config, app.db, ctx.param("file"));
+            ctx.ok(settingsPayload(app));
+        });
+
+        router.post("/api/admin/settings/hero-background", ctx -> {
+            Auth.requirePermission(ctx, "system:setting:edit");
+            byte[] image = ctx.body((int) Branding.MAX_BYTES);
+            Branding.saveHeroBackground(app.config, app.db, image);
+            ctx.ok(settingsPayload(app));
+        });
+
+        router.delete("/api/admin/settings/hero-background", ctx -> {
+            Auth.requirePermission(ctx, "system:setting:edit");
+            Branding.removeHeroBackground(app.config, app.db);
             ctx.ok(settingsPayload(app));
         });
 

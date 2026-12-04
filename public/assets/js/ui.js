@@ -109,7 +109,7 @@ export function toast(message, type = 'info', timeout = 3600) {
   setTimeout(dismiss, timeout);
 }
 
-export function openModal({ title, content, actions = [], size = 'md', onClose }) {
+export function openModal({ title, content, actions = [], size = 'md', onClose, closable = true }) {
   const root = document.getElementById('modal-root');
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
@@ -168,14 +168,19 @@ export function openModal({ title, content, actions = [], size = 'md', onClose }
   if (!actions.length) footer.remove();
 
   const onKeyDown = (event) => {
+    if (!closable) return;
     if (event.key !== 'Escape') return;
     if (modalStack[modalStack.length - 1]?.overlay !== overlay) return;
     close();
   };
-  overlay.querySelector('[data-modal-close]').addEventListener('click', close);
-  overlay.addEventListener('mousedown', (event) => {
-    if (event.target === overlay) close();
-  });
+  if (closable) {
+    overlay.querySelector('[data-modal-close]').addEventListener('click', close);
+    overlay.addEventListener('mousedown', (event) => {
+      if (event.target === overlay) close();
+    });
+  } else {
+    overlay.querySelector('[data-modal-close]')?.remove();
+  }
   document.addEventListener('keydown', onKeyDown);
 
   if (modalStack.length === 0) {

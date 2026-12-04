@@ -91,11 +91,16 @@ export async function render(root, ctx) {
             <h3 title="${ui.escapeHtml(texture.closetName || texture.name)}">${ui.escapeHtml(displayName(texture))}</h3>
             <span class="type-tag">${ui.typeLabel(texture.type)}</span>
           </div>
-          <p>
+          <p class="skin-card-uploader">
             ${
               texture.closetName && !/^[0-9a-f]{24,}$/i.test(String(texture.name || '').trim())
                 ? `原名：${ui.escapeHtml(texture.name)}`
-                : ui.escapeHtml(texture.uploader?.username || '')
+                : `${ui.avatarHtml(texture.uploader?.nickname || texture.uploader?.username || '未知社员', {
+                    size: '2xs',
+                    avatar: texture.uploader?.avatar,
+                  })} <span class="uploader-name">${ui.escapeHtml(
+                    texture.uploader?.nickname || texture.uploader?.username || '未知社员'
+                  )}</span>`
             }
             <span class="dot-sep">·</span>
             ${ui.formatDate(texture.collectedAt || texture.createdAt)}

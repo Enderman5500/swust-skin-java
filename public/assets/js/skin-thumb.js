@@ -31,15 +31,17 @@ function getShared() {
   return shared;
 }
 
-export function drawSkin3DCard(target, texture, { maxWidth = 220 } = {}) {
+export function drawSkin3DCard(target, texture, { maxWidth = 220, shouldRender = null } = {}) {
   if (!window.skinview3d?.SkinViewer || !texture?.url) return Promise.resolve(false);
   const task = queue.then(async () => {
+    if (shouldRender && !shouldRender()) return false;
     const { canvas, viewer } = getShared();
     viewer.width = 240;
     viewer.height = 480;
     await viewer.loadSkin(texture.url, {
       model: texture.model === 'slim' ? 'slim' : 'classic',
     });
+    if (shouldRender && !shouldRender()) return false;
     viewer.autoRotate = false;
     viewer.playerWrapper.position.y = 2.6;
     viewer.playerWrapper.rotation.set(0, 0, 0);

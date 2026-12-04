@@ -51,7 +51,7 @@ CREATE INDEX IF NOT EXISTS idx_roles_status ON roles(status);
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
-  username TEXT NOT NULL UNIQUE,
+  username TEXT NOT NULL,
   nickname TEXT,
   email TEXT UNIQUE,
   phone TEXT,
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS users (
   email_verified INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'ACTIVE',
   player_limit INTEGER NOT NULL DEFAULT 3,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
   tags TEXT NOT NULL DEFAULT '[]',
   fields TEXT NOT NULL DEFAULT '{}',
   version INTEGER NOT NULL DEFAULT 0,
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
 CREATE INDEX IF NOT EXISTS idx_users_create_time ON users(create_time);
+CREATE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE);
 
 CREATE TABLE IF NOT EXISTS user_roles (
   user_id TEXT NOT NULL,
@@ -101,7 +103,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS textures (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  hash TEXT NOT NULL UNIQUE,
+  hash TEXT NOT NULL,
   type TEXT NOT NULL,
   model TEXT NOT NULL DEFAULT 'classic',
   name TEXT NOT NULL,
@@ -115,6 +117,7 @@ CREATE TABLE IF NOT EXISTS textures (
 CREATE INDEX IF NOT EXISTS idx_textures_public ON textures(is_public, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_textures_owner ON textures(uploaded_by);
 CREATE INDEX IF NOT EXISTS idx_textures_type ON textures(type, is_public);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_textures_owner_hash ON textures(hash, uploaded_by);
 
 CREATE TABLE IF NOT EXISTS players (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -212,3 +215,27 @@ CREATE TABLE IF NOT EXISTS email_verifications (
 );
 CREATE INDEX IF NOT EXISTS idx_email_verifications_email ON email_verifications(email, id);
 CREATE INDEX IF NOT EXISTS idx_email_verifications_expires ON email_verifications(expires_at);
+
+CREATE TABLE IF NOT EXISTS email_change_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  new_email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  ip TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_change_requests_user ON email_change_requests(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_email_change_requests_expires ON email_change_requests(expires_at);
+
+CREATE TABLE IF NOT EXISTS email_change_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  old_email TEXT,
+  new_email TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_change_log_ip ON email_change_log(ip, changed_at);
+

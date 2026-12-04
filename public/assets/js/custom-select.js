@@ -99,6 +99,8 @@ function enhance(select) {
     if (open) {
       renderOptions();
       closeOthers();
+      wrapper.classList.add('is-open');
+      panel.classList.add('is-open');
       const rect = trigger.getBoundingClientRect();
       const panelHeight = panel.offsetHeight;
       const spaceBelow = window.innerHeight - rect.bottom;
@@ -107,8 +109,6 @@ function enhance(select) {
         'is-up',
         spaceBelow < panelHeight + 20 && spaceAbove > panelHeight
       );
-      wrapper.classList.add('is-open');
-      panel.classList.add('is-open');
     } else {
       wrapper.classList.remove('is-open');
       panel.classList.remove('is-open');

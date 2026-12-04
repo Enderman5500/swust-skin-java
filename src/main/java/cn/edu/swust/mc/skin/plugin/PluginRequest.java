@@ -57,6 +57,22 @@ public final class PluginRequest {
         return ctx.body(limit);
     }
 
+    /** 原始请求体流，供插件把大文件直接写入磁盘，避免整体读入内存。 */
+    public java.io.InputStream bodyStream() {
+        return ctx.exchange.getRequestBody();
+    }
+
+    /** Content-Length；未知时返回 -1。 */
+    public long contentLength() {
+        String value = ctx.exchange.getRequestHeaders().getFirst("Content-Length");
+        if (value == null || value.isBlank()) return -1;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     @SuppressWarnings("unchecked")
     public Map<String, Object> json() throws IOException {
         if (cachedJson == null) {

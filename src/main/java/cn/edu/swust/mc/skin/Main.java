@@ -109,6 +109,17 @@ public final class Main {
                 ctx.user = ctx.session == null ? null : ctx.session.user;
             }
 
+            if (ctx.apiKey == null && ctx.user != null && ctx.user.mustChangePassword
+                    && path.startsWith("/api/")
+                    && !path.equals("/api/auth/change-initial-password")
+                    && !path.equals("/api/auth/change-initial-password/code")
+                    && !path.equals("/api/auth/logout")
+                    && !path.equals("/api/auth/me")
+                    && !path.equals("/api/home")
+                    && !path.equals("/api/plugins")) {
+                throw new Web.HttpError(428, "password_change_required", "请先修改初始密码");
+            }
+
             boolean mutation = !"GET".equals(ctx.method) && !"HEAD".equals(ctx.method);
             if (ctx.apiKey == null && ctx.user != null && mutation && path.startsWith("/api/")
                     && !path.startsWith("/api/yggdrasil")
