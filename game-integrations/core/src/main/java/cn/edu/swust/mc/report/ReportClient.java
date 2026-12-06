@@ -1,22 +1,20 @@
 package cn.edu.swust.mc.report;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 
 public final class ReportClient {
     private final ReportConfig config;
-    private final HttpClient client;
 
     public ReportClient(ReportConfig config) {
         this.config = config;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(config.httpTimeoutSeconds))
-                .build();
     }
 
     public boolean send(List<PlayerTime> players, int maxPlayers, String version, String loader, long sequence) {
@@ -27,18 +25,29 @@ public final class ReportClient {
             return false;
         }
         String payload = json(players, maxPlayers, version, loader, sequence);
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(config.baseUrl + "/api/plugins/minecraft-server/report"))
-                .timeout(Duration.ofSeconds(config.httpTimeoutSeconds))
-                .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + config.apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(payload))
-                .build();
+        HttpURLConnection connection = null;
         try {
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            boolean ok = response.statusCode() >= 200 && response.statusCode() < 300;
+            URL url = new URL(config.baseUrl + "/api/plugins/minecraft-server/report");
+            connection = (HttpURLConnection) url.openConnection();
+            int timeout = config.httpTimeoutSeconds * 1000;
+            connection.setConnectTimeout(timeout);
+            connection.setReadTimeout(timeout);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("Authorization", "Bearer " + config.apiKey);
+            byte[] body = payload.getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(body.length);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(body);
+            }
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 200 && status < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+            String response = read(stream);
+            boolean ok = status >= 200 && status < 300;
             if (!ok || config.debug) {
-                System.out.println("[minecraft-server-report] HTTP " + response.statusCode() + " " + response.body());
+                System.out.println("[minecraft-server-report] HTTP " + status + " " + response);
             }
             return ok;
         } catch (Exception e) {
@@ -46,6 +55,8 @@ public final class ReportClient {
                 System.out.println("[minecraft-server-report] 上报失败：" + e.getMessage());
             }
             return false;
+        } finally {
+            if (connection != null) connection.disconnect();
         }
     }
 
@@ -92,8 +103,22 @@ public final class ReportClient {
         return json.toString();
     }
 
+    private static String read(InputStream stream) throws Exception {
+        if (stream == null) return "";
+        StringBuilder result = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (result.length() > 0) result.append('\n');
+                result.append(line);
+            }
+        }
+        return result.toString();
+    }
+
     private static void appendString(StringBuilder json, String value) {
-        if (value == null || value.isBlank()) json.append("null");
+        if (value == null || value.trim().isEmpty()) json.append("null");
         else json.append('"').append(escape(value)).append('"');
     }
 
@@ -103,15 +128,24 @@ public final class ReportClient {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
             switch (c) {
-                case '\\' -> out.append("\\\\");
-                case '"' -> out.append("\\\"");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
+                case '\\':
+                    out.append("\\\\");
+                    break;
+                case '"':
+                    out.append("\\\"");
+                    break;
+                case '\n':
+                    out.append("\\n");
+                    break;
+                case '\r':
+                    out.append("\\r");
+                    break;
+                case '\t':
+                    out.append("\\t");
+                    break;
+                default:
                     if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
                     else out.append(c);
-                }
             }
         }
         return out.toString();

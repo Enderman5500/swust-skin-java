@@ -12,7 +12,7 @@
   "depends": {
     "fabricloader": ">=0.20.0",
     "minecraft": ">=26 <27",
-    "fabric-api": "*",
+    "fabric-lifecycle-events-v1": "*",
     "java": ">=25"
   }
 }

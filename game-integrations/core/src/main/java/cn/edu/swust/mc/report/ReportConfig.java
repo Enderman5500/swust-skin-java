@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Properties;
 
 public final class ReportConfig {
@@ -21,7 +22,7 @@ public final class ReportConfig {
     public ReportConfig(String baseUrl, String serverId, String apiKey,
                         int reportIntervalSeconds, int afkTimeoutMinutes,
                         int httpTimeoutSeconds, boolean debug) {
-        String cleanBase = baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim();
+        String cleanBase = baseUrl == null || baseUrl.trim().isEmpty() ? DEFAULT_BASE_URL : baseUrl.trim();
         this.baseUrl = cleanBase.replaceAll("/+$", "");
         this.serverId = serverId == null ? "" : serverId.trim();
         this.apiKey = apiKey == null ? "" : apiKey.trim();
@@ -71,6 +72,12 @@ public final class ReportConfig {
         properties.setProperty("debug", String.valueOf(debug));
         try (OutputStream output = Files.newOutputStream(file)) {
             properties.store(output, "Minecraft server report agent");
+        }
+        try {
+            // API Key 属于敏感配置，类 Unix 系统上限制为仅属主可读写。
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException | IOException ignored) {
+            // Windows 或不支持 POSIX 权限的文件系统。
         }
     }
 

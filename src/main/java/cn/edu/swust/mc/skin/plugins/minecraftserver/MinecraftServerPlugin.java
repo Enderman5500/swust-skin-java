@@ -42,10 +42,13 @@ public final class MinecraftServerPlugin implements SkinPlugin {
     private static final int MAX_ONLINE = 200;
     private static final int MAX_PLAYERS = 1000;
     private static final long ONLINE_WINDOW_MS = 90_000L;
+    private static final long REPORT_LOG_RETENTION_DAYS = 7;
+    private static final long REPORT_LOG_PRUNE_INTERVAL_MS = 60 * 60 * 1000L;
 
     private PluginContext context;
     private Connection db;
     private final Map<String, CachedPing> pingCache = new ConcurrentHashMap<>();
+    private volatile long lastReportLogPruneAt;
 
     @Override
     public void activate(PluginContext context) throws Exception {
@@ -228,6 +231,9 @@ public final class MinecraftServerPlugin implements SkinPlugin {
         if (!request.apiKey()) throw Web.unauthorized("请使用 API 密钥上报");
         AuthUser user = request.user();
         if (user == null) throw Web.unauthorized("API 密钥无效");
+        if (!user.can("plugin:minecraft-server:use")) {
+            throw Web.forbidden("API 密钥缺少使用 Minecraft 服务器的权限");
+        }
         Map<String, Object> body = request.json();
         String serverId = Authz.str(body.get("serverId")).trim();
         if (serverId.isEmpty()) throw Web.badRequest("缺少服务器 ID");
@@ -362,6 +368,7 @@ public final class MinecraftServerPlugin implements SkinPlugin {
                 upsert.executeUpdate();
             }
             db.commit();
+            pruneReportLog();
 
             Set<String> joined = new LinkedHashSet<>(currentPlayers.keySet());
             joined.removeAll(previousPlayers.keySet());
@@ -567,7 +574,54 @@ public final class MinecraftServerPlugin implements SkinPlugin {
             insert.setLong(2, sequence);
             insert.setString(3, observedAt);
             insert.setString(4, receivedAt);
-            return insert.executeUpdate() > 0;
+            if (insert.executeUpdate() > 0) return true;
+        }
+        // 游戏服重启后 sequence 会从 1 重新开始；同一 sequence 但 observedAt
+        // 更新时视为新上报，否则重启后的数据会一直被当成重复包丢弃。
+        String previous = null;
+        try (PreparedStatement select = db.prepareStatement(
+                "SELECT observed_at FROM report_log WHERE server_id = ? AND sequence = ?")) {
+            select.setString(1, serverId);
+            select.setLong(2, sequence);
+            try (ResultSet result = select.executeQuery()) {
+                if (result.next()) previous = result.getString(1);
+            }
+        }
+        if (previous == null || !newerObservedAt(observedAt, previous)) return false;
+        try (PreparedStatement update = db.prepareStatement("""
+                UPDATE report_log SET observed_at = ?, received_at = ?
+                WHERE server_id = ? AND sequence = ? AND observed_at = ?
+                """)) {
+            update.setString(1, observedAt);
+            update.setString(2, receivedAt);
+            update.setString(3, serverId);
+            update.setLong(4, sequence);
+            update.setString(5, previous);
+            return update.executeUpdate() > 0;
+        }
+    }
+
+    private static boolean newerObservedAt(String current, String previous) {
+        try {
+            return Instant.parse(current).isAfter(Instant.parse(previous));
+        } catch (Exception ignored) {
+            return current.compareTo(previous) > 0;
+        }
+    }
+
+    private void pruneReportLog() {
+        long now = System.currentTimeMillis();
+        if (now - lastReportLogPruneAt < REPORT_LOG_PRUNE_INTERVAL_MS) return;
+        lastReportLogPruneAt = now;
+        String cutoff = Instant.ofEpochMilli(now - REPORT_LOG_RETENTION_DAYS * 86_400_000L).toString();
+        try (PreparedStatement delete = db.prepareStatement(
+                "DELETE FROM report_log WHERE received_at < ?")) {
+            delete.setString(1, cutoff);
+            int removed = delete.executeUpdate();
+            db.commit();
+            if (removed > 0) context.info("已清理 " + removed + " 条过期上报记录");
+        } catch (SQLException e) {
+            context.warn("清理过期上报记录失败：" + e.getMessage());
         }
     }
 

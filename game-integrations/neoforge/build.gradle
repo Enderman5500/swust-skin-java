@@ -9,6 +9,8 @@ version = project.mod_version
 repositories {
     // Offline/prefetched dependencies used by restricted networks.
     maven { url = uri("${rootDir}/../target/local-maven") }
+    // NeoForged's ForgeCDN mirror also serves server installers.
+    maven { url = 'https://neoforged.forgecdn.net/releases/' }
     // CreeperHost mirrors MinecraftForge and NeoForge artifacts where the official Maven is unreachable.
     maven { url = 'https://maven.creeperhost.net' }
     mavenCentral()
@@ -47,6 +49,10 @@ processResources {
             'neoforge_range': project.neoforge_range,
             'mc_range': project.minecraft_range
         )
+    }
+    // NeoForge 20.2/20.4 still read the Forge-era META-INF/mods.toml name.
+    if (project.minecraft_version == '1.20.2' || project.minecraft_version == '1.20.4') {
+        rename 'META-INF/neoforge.mods.toml', 'META-INF/mods.toml'
     }
 }
 

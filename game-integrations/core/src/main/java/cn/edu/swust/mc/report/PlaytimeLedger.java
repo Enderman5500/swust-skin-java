@@ -20,11 +20,21 @@ public final class PlaytimeLedger {
     private final Path file;
     private final long afkTimeoutMillis;
     private final Map<String, State> states = new LinkedHashMap<>();
+    private long sequence;
 
     public PlaytimeLedger(Path file, long afkTimeoutMillis) throws IOException {
         this.file = file;
         this.afkTimeoutMillis = Math.max(60_000L, afkTimeoutMillis);
         load();
+        if (sequence <= 0) sequence = System.currentTimeMillis();
+    }
+
+    /** 跨游戏服重启持久化上报序号，避免站点端把新数据当成旧重复包。 */
+    public synchronized long nextSequence() {
+        sequence = sequence <= 0 || sequence == Long.MAX_VALUE
+                ? System.currentTimeMillis() : sequence + 1;
+        saveQuietly();
+        return sequence;
     }
 
     public synchronized void join(String uuid, String name, long now) {
@@ -115,6 +125,7 @@ public final class PlaytimeLedger {
     public synchronized void save() throws IOException {
         Files.createDirectories(file.toAbsolutePath().getParent());
         Properties properties = new Properties();
+        properties.setProperty("sequence", String.valueOf(sequence));
         for (State state : states.values()) {
             String base = PREFIX + state.key;
             properties.setProperty(base + ".name", state.name);
@@ -147,6 +158,7 @@ public final class PlaytimeLedger {
         try (InputStream input = Files.newInputStream(file)) {
             properties.load(input);
         }
+        sequence = parseLong(properties.getProperty("sequence"));
         for (String key : properties.stringPropertyNames()) {
             if (!key.startsWith(PREFIX) || !key.endsWith(".name")) continue;
             String playerKey = key.substring(PREFIX.length(), key.length() - ".name".length());

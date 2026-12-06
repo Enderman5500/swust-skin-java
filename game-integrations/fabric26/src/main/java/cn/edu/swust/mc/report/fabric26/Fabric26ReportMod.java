@@ -7,21 +7,23 @@ import cn.edu.swust.mc.report.Reporter;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class Fabric26ReportMod implements ModInitializer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("minecraft-server-report");
+    private static final Logger LOGGER = Logger.getLogger("minecraft-server-report");
     private static final Map<String, OnlinePlayer> ONLINE = new ConcurrentHashMap<>();
     private static final Map<UUID, Look> LOOKS = new ConcurrentHashMap<>();
 
@@ -32,36 +34,35 @@ public final class Fabric26ReportMod implements ModInitializer {
     public void onInitialize() {
         ServerLifecycleEvents.SERVER_STARTED.register(this::start);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> stop());
-        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
-            ServerPlayer player = handler.player;
-            String key = key(player);
-            ONLINE.put(key, new OnlinePlayer(key, player.getName().getString()));
-            if (ledger != null) {
-                long now = System.currentTimeMillis();
-                ledger.join(key, player.getName().getString(), now);
-                if (reporter != null) reporter.requestReport();
-            }
-        });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            ServerPlayer player = handler.player;
-            String key = key(player);
-            if (ledger != null) {
-                ledger.leave(key, player.getName().getString(), System.currentTimeMillis());
-                if (reporter != null) reporter.requestReport();
-            }
-            ONLINE.remove(key);
-            LOOKS.remove(player.getUUID());
-        });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (ledger == null) return;
             long now = System.currentTimeMillis();
+            Set<String> current = new HashSet<>();
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                Look previous = LOOKS.get(player.getUUID());
-                Look current = new Look(player.position(), player.getYRot(), player.getXRot());
-                if (previous == null || previous.changed(current)) {
-                    ledger.markActivity(key(player), player.getName().getString(), now);
+                String key = key(player);
+                current.add(key);
+                if (!ONLINE.containsKey(key)) {
+                    ONLINE.put(key, new OnlinePlayer(key, player.getName().getString()));
+                    ledger.join(key, player.getName().getString(), now);
+                    if (reporter != null) reporter.requestReport();
                 }
-                LOOKS.put(player.getUUID(), current);
+                Look previous = LOOKS.get(player.getUUID());
+                Look look = new Look(player.position(), player.getYRot(), player.getXRot());
+                if (previous == null || previous.changed(look)) {
+                    ledger.markActivity(key, player.getName().getString(), now);
+                }
+                LOOKS.put(player.getUUID(), look);
+            }
+            for (String key : new ArrayList<>(ONLINE.keySet())) {
+                if (current.contains(key)) continue;
+                OnlinePlayer player = ONLINE.remove(key);
+                for (UUID uuid : new ArrayList<>(LOOKS.keySet())) {
+                    if (uuid.toString().replace("-", "").equalsIgnoreCase(key)) LOOKS.remove(uuid);
+                }
+                if (player != null) {
+                    ledger.leave(key, player.name(), now);
+                    if (reporter != null) reporter.requestReport();
+                }
             }
         });
     }
@@ -78,11 +79,11 @@ public final class Fabric26ReportMod implements ModInitializer {
                     () -> server.getPlayerList().getMaxPlayers(), version, "fabric");
             reporter.start();
             if (!config.valid()) {
-                LOGGER.warn("请先填写 config/minecraft-server-report/config.properties 中的 server-id 和 api-key");
+                LOGGER.warning("请先填写 config/minecraft-server-report/config.properties 中的 server-id 和 api-key");
             }
-            LOGGER.info("Minecraft 服务器上报已启动（Fabric 26.x / {}）", version);
+            LOGGER.info("Minecraft 服务器上报已启动（Fabric 26.x / " + version + "）");
         } catch (Exception e) {
-            LOGGER.error("启动上报失败", e);
+            LOGGER.log(Level.SEVERE, "启动上报失败", e);
         }
     }
 

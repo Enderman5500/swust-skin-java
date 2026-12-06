@@ -12,8 +12,8 @@
 
   <repositories>
     <repository>
-      <id>papermc</id>
-      <url>https://repo.papermc.io/repository/maven-public/</url>
+      <id>spigot-repo</id>
+      <url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url>
     </repository>
   </repositories>
 
@@ -23,11 +23,20 @@
       <artifactId>minecraft-server-report-core</artifactId>
       <version>${project.version}</version>
     </dependency>
+    <!-- Compile against the 1.8.8 API so the same JAR stays compatible with
+         Paper/Spigot 1.8 through current releases. -->
     <dependency>
-      <groupId>io.papermc.paper</groupId>
-      <artifactId>paper-api</artifactId>
-      <version>1.18.2-R0.1-SNAPSHOT</version>
+      <groupId>org.spigotmc</groupId>
+      <artifactId>spigot-api</artifactId>
+      <version>1.8.8-R0.1-SNAPSHOT</version>
       <scope>provided</scope>
+      <exclusions>
+        <!-- 1.8 的 bungeecord-chat SNAPSHOT 已从公共仓库移除；上报插件不使用聊天 API。 -->
+        <exclusion>
+          <groupId>net.md-5</groupId>
+          <artifactId>bungeecord-chat</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
   </dependencies>
 
@@ -39,7 +48,7 @@
         <artifactId>maven-compiler-plugin</artifactId>
         <version>3.13.0</version>
         <configuration>
-          <release>17</release>
+          <release>8</release>
           <encoding>UTF-8</encoding>
         </configuration>
       </plugin>

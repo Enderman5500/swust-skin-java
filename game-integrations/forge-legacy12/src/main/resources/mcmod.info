@@ -1,0 +1,14 @@
+[
+  {
+    "modid": "minecraft_server_report",
+    "name": "Minecraft Server Report",
+    "description": "Report Minecraft server online players and playtime to the SWUST skin site.",
+    "version": "1.0.0",
+    "mcversion": "[1.8,1.13)",
+    "authorList": ["SWUST Minecraft"],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]

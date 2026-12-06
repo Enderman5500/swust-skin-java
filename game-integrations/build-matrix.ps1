@@ -82,6 +82,7 @@ if (-not $DryRun) {
 
 foreach ($entry in $Matrix.forge) {
     Write-Host "Forge $($entry.family): compile=$($entry.compile) range=$($entry.range)"
+    if ($entry.manual -eq $true) { Write-Host "  prebuilt legacy artifact (manual build)"; continue }
     if ($entry.available -eq $false) { Write-Host '  skipped (not released)'; continue }
     Invoke-Build (Join-Path $Root 'forge') @{
         minecraft_family = $entry.family
@@ -97,6 +98,7 @@ foreach ($entry in $Matrix.forge) {
 
 foreach ($entry in $Matrix.neoforge) {
     Write-Host "NeoForge $($entry.family): compile=$($entry.compile) range=$($entry.range)"
+    if ($entry.manual -eq $true) { Write-Host "  prebuilt legacy artifact (manual build)"; continue }
     if ($entry.available -eq $false) { Write-Host '  skipped (not released)'; continue }
     if ($entry.neoforge -eq 'auto') {
         Write-Host '  skipped until NeoForge version is resolved'
