@@ -6,7 +6,7 @@
   "author": "星空社技术组",
   "mainClass": "cn.edu.swust.mc.skin.plugins.serverstatus.ServerStatusPlugin",
   "client": "client.mjs",
-  "enabledByDefault": true,
+  "enabledByDefault": false,
   "nav": {
     "title": "服务器",
     "icon": "server",

@@ -1,13 +1,12 @@
 package cn.edu.swust.mc.report;
 
-import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
@@ -20,7 +19,6 @@ public final class Reporter {
     private final String loader;
     private final ReportClient client;
     private final AtomicBoolean busy = new AtomicBoolean(false);
-    private final AtomicLong sequence = new AtomicLong();
     private ScheduledExecutorService executor;
 
     public Reporter(ReportConfig config, PlaytimeLedger ledger,
@@ -55,8 +53,11 @@ public final class Reporter {
         executor = null;
         if (current != null) current.shutdownNow();
         try {
+            // 关服前补最后一次采样，避免丢失最后一个上报周期。
+            List<OnlinePlayer> online = onlineSupplier.get();
+            ledger.sample(online == null ? Collections.emptyList() : new ArrayList<>(online), System.currentTimeMillis());
             ledger.save();
-        } catch (IOException e) {
+        } catch (Exception e) {
             if (config.debug) System.out.println("[minecraft-server-report] 保存时长失败：" + e.getMessage());
         }
     }
@@ -66,9 +67,9 @@ public final class Reporter {
         try {
             long now = System.currentTimeMillis();
             List<OnlinePlayer> online = onlineSupplier.get();
-            ledger.sample(online == null ? List.of() : new ArrayList<>(online), now);
+            ledger.sample(online == null ? Collections.emptyList() : new ArrayList<>(online), now);
             List<PlayerTime> snapshot = ledger.snapshot();
-            client.send(snapshot, maxPlayersSupplier.getAsInt(), version, loader, sequence.incrementAndGet());
+            client.send(snapshot, maxPlayersSupplier.getAsInt(), version, loader, ledger.nextSequence());
         } catch (Exception e) {
             if (config.debug) System.out.println("[minecraft-server-report] 采样失败：" + e.getMessage());
         } finally {

@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="[25,)"
+license="MIT"
+
+[[mods]]
+modId="minecraft_server_report"
+version="1.0.0"
+displayName="Minecraft Server Report"
+description="Report Minecraft server online players and playtime to the SWUST skin site."
+authors="SWUST Minecraft"
+
+[[dependencies.minecraft_server_report]]
+modId="forge"
+mandatory=true
+versionRange="[25,)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.minecraft_server_report]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.13,1.18)"
+ordering="NONE"
+side="SERVER"

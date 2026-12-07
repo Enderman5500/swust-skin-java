@@ -7021,11 +7021,15 @@ body.is-admin .site-main {
 @media (max-width: 900px) {
   .yd-admin {
     grid-template-columns: 1fr;
+    align-content: start;
   }
 
   .yd-admin-sidebar {
     position: static;
+    align-self: start;
     height: auto;
+    min-width: 0;
+    max-width: 100%;
     padding: 12px 14px;
     border-right: 0;
     border-bottom: 1px solid #e5e7eb;
@@ -7041,17 +7045,36 @@ body.is-admin .site-main {
   }
 
   .yd-admin-menu {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex: 0 0 auto;
+    align-items: center;
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 4px;
-    overflow: visible;
+    overflow-x: auto;
+    overflow-y: hidden;
     padding-top: 8px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .yd-admin-menu::-webkit-scrollbar {
+    display: none;
   }
 
   .yd-admin-menu a {
     flex: 0 0 auto;
     padding: 7px 10px;
     font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .yd-admin-content .hero-bg-preview {
+    width: 100%;
+    min-height: 0;
+    aspect-ratio: 16 / 9;
   }
 
   .yd-admin-menu a.is-active {

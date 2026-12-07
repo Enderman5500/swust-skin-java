@@ -24,6 +24,7 @@ public final class McServerPanelPlugin implements SkinPlugin {
     private MinecraftConfig config;
     private JavaManager java;
     private ProcessManager processes;
+    private AddonService addons;
     private FileService files;
     private SftpService sftp;
     private PortRegistry ports;
@@ -37,6 +38,7 @@ public final class McServerPanelPlugin implements SkinPlugin {
         this.java = new JavaManager(context);
         this.processes = new ProcessManager(context, store, config, java);
         this.processes.adoptExisting();
+        this.addons = new AddonService(store, processes);
         this.files = new FileService(store, config);
         this.sftp = new SftpService(context, store);
         this.ports = new PortRegistry(context);
@@ -59,6 +61,9 @@ public final class McServerPanelPlugin implements SkinPlugin {
         admin("GET", "/admin/config", this::configView);
         admin("PUT", "/admin/config", this::configSave);
         admin("POST", "/admin/config/create", this::configCreate);
+        admin("GET", "/admin/addons", this::addonList);
+        admin("POST", "/admin/addons/toggle", this::addonToggle);
+        admin("POST", "/admin/addons/delete", this::addonDelete);
         admin("GET", "/admin/files", this::fileList);
         admin("GET", "/admin/files/read", this::fileRead);
         admin("PUT", "/admin/files/write", this::fileWrite);
@@ -303,6 +308,23 @@ public final class McServerPanelPlugin implements SkinPlugin {
     private Object configCreate(PluginRequest request) throws IOException {
         InstanceStore.Instance instance = instance(request, request.json());
         return config.create(instance);
+    }
+
+    private Object addonList(PluginRequest request) {
+        return addons.list(instance(request));
+    }
+
+    private Object addonToggle(PluginRequest request) throws IOException {
+        Map<String, Object> body = request.json();
+        InstanceStore.Instance instance = instance(request, body);
+        return addons.toggle(instance, text(body.get("type"), 20), text(body.get("file"), 255),
+                Boolean.parseBoolean(String.valueOf(body.get("enabled"))));
+    }
+
+    private Object addonDelete(PluginRequest request) throws IOException {
+        Map<String, Object> body = request.json();
+        InstanceStore.Instance instance = instance(request, body);
+        return addons.delete(instance, text(body.get("type"), 20), text(body.get("file"), 255));
     }
 
     private Object fileList(PluginRequest request) throws IOException {

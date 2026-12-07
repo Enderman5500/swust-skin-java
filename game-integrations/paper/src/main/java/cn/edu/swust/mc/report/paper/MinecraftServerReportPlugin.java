@@ -87,7 +87,8 @@ public final class MinecraftServerReportPlugin extends JavaPlugin implements Lis
     @EventHandler
     public void onMove(PlayerMoveEvent event) {
         if (ledger == null) return;
-        if (event.getFrom().distanceSquared(event.getTo()) > 0.0001
+        if (event.getFrom().getWorld() != event.getTo().getWorld()
+                || event.getFrom().distanceSquared(event.getTo()) > 0.0001
                 || Math.abs(event.getFrom().getYaw() - event.getTo().getYaw()) > 0.5
                 || Math.abs(event.getFrom().getPitch() - event.getTo().getPitch()) > 0.5) {
             Player player = event.getPlayer();
