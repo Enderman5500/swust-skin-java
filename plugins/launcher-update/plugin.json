@@ -1,0 +1,18 @@
+{
+  "id": "launcher-update",
+  "name": "启动器更新",
+  "version": "1.0.0",
+  "description": "为星启启动器提供皮肤站签名更新源：上传更新包、发布/回滚版本。",
+  "author": "星空社技术组",
+  "mainClass": "cn.edu.swust.mc.skin.plugins.launcherupdate.LauncherUpdatePlugin",
+  "client": "client.mjs",
+  "enabledByDefault": true,
+  "adminNav": [
+    {
+      "title": "启动器更新",
+      "category": "插件与扩展",
+      "icon": "download",
+      "order": 30
+    }
+  ]
+}
