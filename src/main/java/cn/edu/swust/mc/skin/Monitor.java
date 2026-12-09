@@ -149,6 +149,7 @@ public final class Monitor {
     private static List<Map<String, Object>> disks() {
         List<Map<String, Object>> out = new ArrayList<>();
         Set<String> mounts = new LinkedHashSet<>();
+        Set<String> devices = new LinkedHashSet<>();
         if (Files.isReadable(Path.of("/proc/mounts"))) {
             for (String line : readLines("/proc/mounts")) {
                 String[] parts = line.trim().split("\\s+");
@@ -157,6 +158,7 @@ public final class Monitor {
                 String mount = unescapeMount(parts[1]);
                 String fs = parts[2].toLowerCase(Locale.ROOT);
                 if (!isPhysicalFileSystem(device, fs)) continue;
+                if (!devices.add(device)) continue;
                 if (!mounts.add(mount)) continue;
                 addDisk(out, device, mount, fs);
             }
@@ -231,8 +233,15 @@ public final class Monitor {
                             double celsius = raw > 1000 ? raw / 1000.0 : raw;
                             if (raw <= 0 || celsius < -40 || celsius > 150) continue;
                             String label = readText(chip.resolve("temp" + index + "_label")).trim();
-                            String display = name + (label.isEmpty() || label.equalsIgnoreCase(name)
-                                    ? " temp" + index : " " + label);
+                            String display;
+                            if ("gigabyte_wmi".equalsIgnoreCase(name)) {
+                                display = "主板温度 " + index;
+                            } else if ("acpitz".equalsIgnoreCase(name)) {
+                                display = "机箱温度";
+                            } else {
+                                display = name + (label.isEmpty() || label.equalsIgnoreCase(name)
+                                        ? " temp" + index : " " + label);
+                            }
                             if (!seen.add(display)) continue;
                             out.add(sensor(display, celsius, "hwmon"));
                         }
@@ -291,7 +300,12 @@ public final class Monitor {
         }
         String kernel = readText("/proc/sys/kernel/osrelease").trim();
         if (kernel.isEmpty()) kernel = System.getProperty("os.version", "");
-        double uptime = parseDouble(firstLine("/proc/uptime"));
+        String uptimeLine = firstLine("/proc/uptime");
+        double uptime = 0;
+        if (uptimeLine != null) {
+            String[] parts = uptimeLine.trim().split("\\s+");
+            if (parts.length > 0) uptime = parseDouble(parts[0]);
+        }
         if (uptime <= 0) uptime = ManagementFactory.getRuntimeMXBean().getUptime() / 1000.0;
         Map<String, Object> host = new LinkedHashMap<>();
         host.put("hostname", hostname);
