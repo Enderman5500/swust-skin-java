@@ -59,7 +59,7 @@ final class InstanceStore {
             id = "mc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         } while (map.containsKey(id));
         Instance instance = new Instance(id, cleanName, port, new ArrayList<>(), startup, cpuCores,
-                maxMemoryMb, "", "", now, now);
+                maxMemoryMb, "", "", now, now, false, 1440, 3, "", "");
         Path dir = instancesDir.resolve(id);
         Files.createDirectories(dir);
         map.put(id, instance);
@@ -200,10 +200,16 @@ final class InstanceStore {
         String javaPath;
         String createdAt;
         String updatedAt;
+        boolean backupEnabled;
+        int backupIntervalMinutes;
+        int backupRetention;
+        String backupLastAt;
+        String backupNextAt;
 
         Instance(String id, String name, int port, List<PortBinding> extraPorts, String startup,
                  int cpuCores, int maxMemoryMb, String domain, String javaPath,
-                 String createdAt, String updatedAt) {
+                 String createdAt, String updatedAt, boolean backupEnabled, int backupIntervalMinutes,
+                 int backupRetention, String backupLastAt, String backupNextAt) {
             this.id = id;
             this.name = name;
             this.port = port;
@@ -215,6 +221,11 @@ final class InstanceStore {
             this.javaPath = javaPath == null ? "" : javaPath.trim();
             this.createdAt = createdAt;
             this.updatedAt = updatedAt;
+            this.backupEnabled = backupEnabled;
+            this.backupIntervalMinutes = BackupService.normalizeInterval(backupIntervalMinutes);
+            this.backupRetention = BackupService.normalizeRetention(backupRetention);
+            this.backupLastAt = backupLastAt == null ? "" : backupLastAt.trim();
+            this.backupNextAt = backupNextAt == null ? "" : backupNextAt.trim();
         }
 
         String id() {
@@ -259,6 +270,11 @@ final class InstanceStore {
             map.put("javaPath", javaPath);
             map.put("createdAt", createdAt);
             map.put("updatedAt", updatedAt);
+            map.put("backupEnabled", backupEnabled);
+            map.put("backupIntervalMinutes", backupIntervalMinutes);
+            map.put("backupRetention", backupRetention);
+            map.put("backupLastAt", backupLastAt);
+            map.put("backupNextAt", backupNextAt);
             return map;
         }
 
@@ -275,7 +291,10 @@ final class InstanceStore {
             return new Instance(id, str(map.get("name")), num(map.get("port"), 25565), extra,
                     str(map.get("startup")), num(map.get("cpuCores"), 1),
                     num(map.get("maxMemoryMb"), 1024), str(map.get("domain")),
-                    str(map.get("javaPath")), str(map.get("createdAt")), str(map.get("updatedAt")));
+                    str(map.get("javaPath")), str(map.get("createdAt")), str(map.get("updatedAt")),
+                    bool(map.get("backupEnabled")), num(map.get("backupIntervalMinutes"), 1440),
+                    num(map.get("backupRetention"), 3), str(map.get("backupLastAt")),
+                    str(map.get("backupNextAt")));
         }
 
         private static String str(Object value) {
@@ -289,6 +308,11 @@ final class InstanceStore {
             } catch (Exception e) {
                 return fallback;
             }
+        }
+
+        private static boolean bool(Object value) {
+            if (value instanceof Boolean flag) return flag;
+            return "true".equalsIgnoreCase(String.valueOf(value));
         }
     }
 }

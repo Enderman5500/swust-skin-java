@@ -72,7 +72,7 @@ export async function openFileManager(ctx, instance, onChange, container = null)
       </div>
       <div class="mcp-upload-status" data-upload-status hidden></div>
       <div class="mcp-file-bulk ${selected.size ? 'is-active' : ''}">
-        <span>已选择 <strong>${selected.size}</strong> 项</span>
+        <span>已选择 <strong data-selected-count>${selected.size}</strong> 项</span>
         <div>
           <button class="btn btn-ghost btn-sm" data-bulk-download ${selected.size !== 1 ? 'disabled' : ''}>${ctx.icon('download')}下载</button>
           <button class="btn btn-ghost btn-sm" data-bulk-move ${selected.size ? '' : 'disabled'}>${ctx.icon('arrow')}移动</button>
@@ -146,6 +146,35 @@ export async function openFileManager(ctx, instance, onChange, container = null)
     return item.archive ? `${ext} 压缩包` : ext;
   }
 
+  /**
+   * 勾选只更新选中状态与批量操作栏，不重建表格。
+   * 重建 innerHTML 会把滚动容器清零，导致选中文件后列表跳回顶部。
+   */
+  function updateSelectionUi() {
+    const entries = data?.entries || [];
+    content.querySelectorAll('tr[data-path]').forEach((row) => {
+      row.classList.toggle('is-selected', selected.has(row.dataset.path));
+    });
+    content.querySelectorAll('[data-check]').forEach((input) => {
+      input.checked = selected.has(input.dataset.check);
+    });
+    const checkAll = content.querySelector('[data-check-all]');
+    if (checkAll) {
+      checkAll.checked = entries.length > 0 && selected.size === entries.length;
+      checkAll.indeterminate = selected.size > 0 && selected.size < entries.length;
+    }
+    const bulk = content.querySelector('.mcp-file-bulk');
+    bulk?.classList.toggle('is-active', selected.size > 0);
+    const count = content.querySelector('[data-selected-count]');
+    if (count) count.textContent = String(selected.size);
+    const bulkDownload = content.querySelector('[data-bulk-download]');
+    if (bulkDownload) bulkDownload.disabled = selected.size !== 1;
+    for (const action of ['move', 'compress', 'delete']) {
+      const button = content.querySelector(`[data-bulk-${action}]`);
+      if (button) button.disabled = selected.size === 0;
+    }
+  }
+
   function bind() {
     content.querySelector('[data-refresh]')?.addEventListener('click', () => load(path, { keepSelection: true }));
     content.querySelector('[data-up]')?.addEventListener('click', () => {
@@ -168,12 +197,12 @@ export async function openFileManager(ctx, instance, onChange, container = null)
       input.addEventListener('change', () => {
         if (input.checked) selected.add(input.dataset.check);
         else selected.delete(input.dataset.check);
-        render();
+        updateSelectionUi();
       });
     });
     content.querySelector('[data-check-all]')?.addEventListener('change', (event) => {
       selected = event.target.checked ? new Set((data?.entries || []).map((item) => item.path)) : new Set();
-      render();
+      updateSelectionUi();
     });
     content.querySelectorAll('[data-download]').forEach((button) => {
       button.addEventListener('click', () => {

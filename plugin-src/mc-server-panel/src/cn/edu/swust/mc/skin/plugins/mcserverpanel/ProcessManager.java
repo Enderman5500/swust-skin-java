@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,7 +33,9 @@ import java.util.regex.Pattern;
 /** Minecraft Java 服务端进程控制、日志与资源采样。 */
 final class ProcessManager {
     private static final int LOG_LIMIT = 3000;
-    private static final String CONTAINER_IMAGE = "swust-mc-jre:25";
+    private static final String DEFAULT_CONTAINER_IMAGE = "swust-mc-jre:25";
+    private static final String CONTAINER_IMAGE_PREFIX = "swust-mc-jre:";
+    private static final String TEMURIN_IMAGE_PREFIX = "docker.m.daocloud.io/library/eclipse-temurin:";
     private static final String CONTAINER_LABEL = "swust.mc.managed";
     private static final Pattern JOINED = Pattern.compile(":?\\s*([A-Za-z0-9_]{1,16}) joined the game");
     private static final Pattern LEFT = Pattern.compile(":?\\s*([A-Za-z0-9_]{1,16}) (?:left the game|lost connection)");
@@ -284,6 +287,9 @@ final class ProcessManager {
         List<String> args = splitCommand(instance.startup);
         if (args.isEmpty()) throw new IllegalArgumentException("启动命令不能为空");
         Path javaHome = javaHome(instance);
+        String containerImage = ensureContainerImage(javaHome);
+        Path javaConfig = javaConfigDir(javaHome);
+        Path javaTrustStore = javaTrustStoreDir(javaHome);
         boolean javaCommand = isJava(args.get(0));
         if (javaCommand) {
             args.set(0, javaHome == null ? "java" : "/opt/java/bin/java");
@@ -342,6 +348,16 @@ final class ProcessManager {
             command.add("-v");
             command.add(javaHome.toAbsolutePath().normalize() + ":/opt/java:ro");
         }
+        if (javaConfig != null) {
+            // Ubuntu 系统 Java 的 conf/security 是指向 /etc/java-<major>-openjdk 的软链。
+            command.add("-v");
+            command.add(javaConfig + ":" + javaConfig + ":ro");
+        }
+        if (javaTrustStore != null) {
+            // 系统 Java 的 lib/security/cacerts 指向 /etc/ssl/certs/java/cacerts。
+            command.add("-v");
+            command.add(javaTrustStore + ":" + javaTrustStore + ":ro");
+        }
         command.add("-e");
         command.add("HOME=/server");
         command.add("-e");
@@ -364,7 +380,7 @@ final class ProcessManager {
             command.add("-p");
             command.add(binding.port() + ":" + binding.port() + "/" + binding.protocol());
         }
-        command.add(CONTAINER_IMAGE);
+        command.add(containerImage);
         command.addAll(args);
 
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -470,6 +486,34 @@ final class ProcessManager {
         }
     }
 
+    /**
+     * Ubuntu 系统 Java 的 conf/security 指向 /etc/java-<major>-openjdk。
+     * 容器只挂载 Java home 时软链会失效，因此把系统配置目录也只读挂载进去。
+     */
+    private Path javaConfigDir(Path javaHome) {
+        if (javaHome == null) return null;
+        Path jvmRoot = Path.of("/usr/lib/jvm");
+        if (!javaHome.startsWith(jvmRoot)) return null;
+        int major = java.majorFor(javaHome);
+        if (major <= 0) return null;
+        Path config = Path.of("/etc/java-" + major + "-openjdk");
+        return Files.isDirectory(config) ? config : null;
+    }
+
+    /** 系统 Java 的 cacerts 通常软链到 /etc/ssl/certs/java，需要把这个目录挂进容器。 */
+    private Path javaTrustStoreDir(Path javaHome) {
+        if (javaHome == null) return null;
+        Path jvmRoot = Path.of("/usr/lib/jvm");
+        if (!javaHome.startsWith(jvmRoot)) return null;
+        try {
+            Path real = javaHome.resolve("lib/security/cacerts").toRealPath();
+            Path parent = real.getParent();
+            return parent != null && parent.startsWith("/etc/ssl") ? parent : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private String dockerBinary() {
         return Files.isExecutable(Path.of("/usr/bin/docker")) ? "/usr/bin/docker" : "docker";
     }
@@ -491,6 +535,85 @@ final class ProcessManager {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private boolean dockerSucceeds(long timeoutSeconds, String... args) {
+        List<String> command = new ArrayList<>();
+        command.add(dockerBinary());
+        command.addAll(List.of(args));
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            Process process = builder.start();
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean dockerImageExists(String image) {
+        return !dockerOutput("image", "inspect", "--format", "{{.Id}}", image).isBlank();
+    }
+
+    private boolean dockerTag(String source, String target) {
+        return dockerSucceeds(20, "tag", source, target);
+    }
+
+    /**
+     * 按实例 Java 主版本选择容器基础镜像。Java 本身始终从宿主机挂载，
+     * 镜像只提供 rootfs；因此优先复用本地同版本镜像，再回退到任意已有基础镜像。
+     */
+    private synchronized String ensureContainerImage(Path javaHome) {
+        int major = javaHome == null ? 0 : java.majorFor(javaHome);
+        List<String> candidates = new ArrayList<>();
+        if (major > 0) candidates.add(CONTAINER_IMAGE_PREFIX + major);
+        candidates.add(DEFAULT_CONTAINER_IMAGE);
+        candidates.add(CONTAINER_IMAGE_PREFIX + "21");
+        for (String candidate : new LinkedHashSet<>(candidates)) {
+            if (dockerImageExists(candidate)) return candidate;
+        }
+
+        if (major > 0) {
+            String target = CONTAINER_IMAGE_PREFIX + major;
+            String temurin = TEMURIN_IMAGE_PREFIX + major + "-jre";
+            if (dockerImageExists(temurin) && dockerTag(temurin, target)) {
+                context.info("已使用本地 Temurin 镜像准备 " + target);
+                return target;
+            }
+            String shortName = "eclipse-temurin:" + major + "-jre";
+            if (dockerImageExists(shortName) && dockerTag(shortName, target)) {
+                context.info("已使用本地 Temurin 镜像准备 " + target);
+                return target;
+            }
+            context.info("本地缺少 Java " + major + " 基础镜像，正在拉取 " + temurin);
+            if (dockerSucceeds(180, "pull", temurin) && dockerTag(temurin, target)) {
+                context.info("已拉取并准备 " + target);
+                return target;
+            }
+            context.warn("拉取 " + temurin + " 失败，将尝试复用其他基础镜像");
+        }
+
+        // Java 始终以只读卷挂载到 /opt/java；基础镜像的 Java 版本不影响实际运行版本。
+        String images = dockerOutput("images", "--format", "{{.Repository}}:{{.Tag}}", "swust-mc-jre");
+        for (String image : images.split("\\R")) {
+            String value = image.trim();
+            if (value.isEmpty() || value.contains("<none>")) continue;
+            context.warn("未找到 Java " + major + " 专用镜像，复用基础镜像 " + value);
+            return value;
+        }
+        throw new IllegalStateException("缺少 Docker 基础镜像，请安装 " + DEFAULT_CONTAINER_IMAGE
+                + " 或对应 Java " + major + " 的镜像");
+    }
+
+    /** 创建实例时提前准备默认 Java 对应的基础镜像，失败只记录日志，不阻塞实例创建。 */
+    void prepareContainerImage(InstanceStore.Instance instance) {
+        if (!dockerAvailable()) return;
+        ensureContainerImage(javaHome(instance));
     }
 
     private Runtime requireRuntime(String instanceId) {

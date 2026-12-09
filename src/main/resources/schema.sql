@@ -101,6 +101,19 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 
+CREATE TABLE IF NOT EXISTS launcher_login_requests (
+  device_hash TEXT PRIMARY KEY,
+  user_code TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  user_id TEXT,
+  client_name TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  approved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_launcher_login_expires ON launcher_login_requests(expires_at);
+CREATE INDEX IF NOT EXISTS idx_launcher_login_status ON launcher_login_requests(status);
+
 CREATE TABLE IF NOT EXISTS textures (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   hash TEXT NOT NULL,
@@ -215,6 +228,21 @@ CREATE TABLE IF NOT EXISTS email_verifications (
 );
 CREATE INDEX IF NOT EXISTS idx_email_verifications_email ON email_verifications(email, id);
 CREATE INDEX IF NOT EXISTS idx_email_verifications_expires ON email_verifications(expires_at);
+
+CREATE TABLE IF NOT EXISTS password_reset_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ip TEXT,
+  created_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_requests(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_password_reset_email ON password_reset_requests(email, id);
+CREATE INDEX IF NOT EXISTS idx_password_reset_created ON password_reset_requests(created_at);
 
 CREATE TABLE IF NOT EXISTS email_change_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

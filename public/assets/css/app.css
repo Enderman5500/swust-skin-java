@@ -731,9 +731,26 @@ pre {
   padding-bottom: 88px;
 }
 
+body.is-auth .site-main {
+  padding-bottom: 0;
+}
+
 .site-main:focus,
 .site-main:focus-visible {
   outline: none;
+}
+
+.route-page {
+  min-width: 0;
+}
+
+.route-page-staged {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .page-enter {
@@ -3216,6 +3233,11 @@ pre {
   color: var(--muted);
 }
 
+.auth-forgot-link {
+  margin-top: -6px;
+  text-align: right;
+}
+
 .auth-footnote {
   margin-top: 22px;
   padding-top: 16px;
@@ -3850,6 +3872,44 @@ pre {
 /* =========================================================
    Profile
    ========================================================= */
+.profile-complete-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 48px;
+  padding: 16px 18px;
+  border: 1px solid rgba(44, 76, 102, 0.16);
+  border-radius: var(--radius);
+  background: rgba(44, 76, 102, 0.045);
+  color: var(--navy);
+}
+
+.profile-complete-hint > .icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.profile-complete-hint > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.profile-complete-hint strong {
+  font-size: 12.5px;
+}
+
+.profile-complete-hint span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.profile-complete-hint + .profile-hero {
+  margin-top: 16px;
+}
+
 .profile-hero {
   display: flex;
   align-items: center;
@@ -4574,6 +4634,28 @@ pre {
   font-size: 10.5px;
   color: var(--muted-2);
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-profile-cell {
+  display: flex;
+  min-width: 150px;
+  max-width: 260px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.user-profile-cell strong {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.user-profile-cell span,
+.user-profile-cell small {
+  overflow: hidden;
+  font-size: 9.5px;
+  color: var(--muted-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5774,6 +5856,20 @@ pre {
   color: var(--gold);
 }
 
+.footer-copy .footer-police {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.footer-copy .footer-police img {
+  width: 16px;
+  height: 18px;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+
 /* Misc */
 .noscript {
   padding: 20px;
@@ -6204,6 +6300,7 @@ pre {
     flex: 0 0 auto;
   }
   .data-table td[data-label="用户"],
+  .data-table td[data-label="学籍资料"],
   .data-table td[data-label="材质"],
   .data-table td[data-label="角色"] {
     text-align: left;
@@ -8184,11 +8281,12 @@ body.is-admin .site-main {
 
 .yd-admin-content .user-table th:nth-child(1) { width: 20%; }
 .yd-admin-content .user-table th:nth-child(2) { width: 18%; }
-.yd-admin-content .user-table th:nth-child(3) { width: 11%; }
-.yd-admin-content .user-table th:nth-child(4) { width: 8%; }
-.yd-admin-content .user-table th:nth-child(5) { width: 10%; }
+.yd-admin-content .user-table th:nth-child(3) { width: 10%; }
+.yd-admin-content .user-table th:nth-child(4) { width: 7%; }
+.yd-admin-content .user-table th:nth-child(5) { width: 8%; }
 .yd-admin-content .user-table th:nth-child(6) { width: 8%; }
-.yd-admin-content .user-table th:nth-child(7) { width: 25%; }
+.yd-admin-content .user-table th:nth-child(7) { width: 6%; }
+.yd-admin-content .user-table th:nth-child(8) { width: 23%; }
 
 .yd-admin-content .role-table th:nth-child(1) { width: 31%; }
 .yd-admin-content .role-table th:nth-child(2) { width: 15%; }
@@ -8410,5 +8508,152 @@ body.is-admin .site-main {
 @media (max-width: 560px) {
   .closet-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================
+   启动器浏览器登录授权页
+   ========================================================= */
+.launcher-auth-page {
+  width: min(680px, calc(100% - 40px));
+  margin: 56px auto 88px;
+}
+
+.launcher-auth-card {
+  padding: clamp(28px, 5vw, 48px);
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.launcher-auth-card .eyebrow {
+  margin-bottom: 14px;
+}
+
+.launcher-auth-card h1 {
+  margin: 0 0 14px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.launcher-auth-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14.5px;
+  line-height: 1.85;
+}
+
+.launcher-auth-user {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 26px 0 16px;
+  padding: 16px 18px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.launcher-auth-avatar {
+  display: grid;
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  place-items: center;
+  object-fit: cover;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--gold);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.launcher-auth-user strong {
+  display: block;
+  color: var(--text);
+  font-size: 16px;
+}
+
+.launcher-auth-user span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.launcher-auth-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 24px;
+  color: var(--muted-2);
+  font-size: 12.5px;
+}
+
+.launcher-auth-note .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.launcher-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.launcher-auth-error {
+  margin-top: 16px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.launcher-auth-mark {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 18px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(60, 122, 91, 0.12);
+  color: var(--success);
+}
+
+.launcher-auth-mark .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.launcher-auth-mark-error {
+  background: rgba(180, 75, 75, 0.1);
+  color: var(--danger);
+}
+
+.launcher-auth-done {
+  text-align: center;
+}
+
+.launcher-auth-done .launcher-auth-mark {
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.launcher-auth-done .launcher-auth-actions,
+.launcher-auth-done .btn {
+  margin-right: auto;
+  margin-left: auto;
+}
+
+@media (max-width: 560px) {
+  .launcher-auth-page {
+    width: min(100% - 24px, 680px);
+    margin: 28px auto 56px;
+  }
+
+  .launcher-auth-actions .btn {
+    justify-content: center;
+    width: 100%;
   }
 }

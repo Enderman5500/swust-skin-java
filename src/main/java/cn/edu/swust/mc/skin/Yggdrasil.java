@@ -167,7 +167,7 @@ public final class Yggdrasil {
             throw new YggdrasilError(403, "ForbiddenOperationException", "Invalid token.");
         }
         Map<String, Object> row = db.one("""
-                SELECT t.*, u.username, u.status FROM yggdrasil_tokens t
+                SELECT t.*, u.username, u.status, u.must_change_password FROM yggdrasil_tokens t
                 JOIN users u ON u.id = t.user_id
                 WHERE t.token_hash = ?
                 """, Security.sha256(accessToken));
@@ -176,6 +176,10 @@ public final class Yggdrasil {
                 || !"ACTIVE".equals(Authz.str(row.get("status")))) {
             db.update("DELETE FROM yggdrasil_tokens WHERE token_hash = ?", row.get("token_hash"));
             throw new YggdrasilError(403, "ForbiddenOperationException", "Invalid token.");
+        }
+        if (Authz.num(row.get("must_change_password")) != 0) {
+            db.update("DELETE FROM yggdrasil_tokens WHERE token_hash = ?", row.get("token_hash"));
+            throw passwordResetRequired();
         }
         return row;
     }
@@ -201,6 +205,9 @@ public final class Yggdrasil {
         if (username.isEmpty() || password.isEmpty()) throw badCredentials();
         Auth.Credentials credentials = Auth.authenticate(db, username, password);
         if (credentials == null) throw badCredentials();
+        if (Authz.num(credentials.row().get("must_change_password")) != 0) {
+            throw passwordResetRequired();
+        }
         String userId = Authz.str(credentials.row().get("id"));
         List<Map<String, Object>> players = playersForUser(userId);
         Map<String, Object> player = null;
@@ -211,6 +218,28 @@ public final class Yggdrasil {
         }
         Token token = createToken(userId, player == null ? null : player.get("id"),
                 body.get("clientToken") == null ? null : Authz.str(body.get("clientToken")));
+        return tokenResponse(token, userId);
+    }
+
+    /**
+     * 浏览器授权登录：用户已经在网页会话中通过验证，直接为该用户签发 Yggdrasil 令牌。
+     * 授权页只负责确认“哪个用户”，密码校验由网页登录会话完成。
+     */
+    public Map<String, Object> issueForUser(String userId, String clientToken) {
+        Map<String, Object> user = db.one("SELECT * FROM users WHERE id = ?", userId);
+        if (user == null || !"ACTIVE".equals(Authz.str(user.get("status")))) {
+            throw new YggdrasilError(403, "ForbiddenOperationException", "账号不可用。");
+        }
+        if (Authz.num(user.get("must_change_password")) != 0) {
+            throw passwordResetRequired();
+        }
+        List<Map<String, Object>> players = playersForUser(userId);
+        if (players.isEmpty()) {
+            throw new YggdrasilError(403, "ForbiddenOperationException",
+                    "该账号没有任何角色（先去皮肤站创建角色）");
+        }
+        Map<String, Object> player = players.size() == 1 ? players.get(0) : null;
+        Token token = createToken(userId, player == null ? null : player.get("id"), clientToken);
         return tokenResponse(token, userId);
     }
 
@@ -387,5 +416,10 @@ public final class Yggdrasil {
     private static YggdrasilError badCredentials() {
         return new YggdrasilError(403, "ForbiddenOperationException",
                 "Invalid credentials. Invalid username or password.");
+    }
+
+    private static YggdrasilError passwordResetRequired() {
+        return new YggdrasilError(403, "ForbiddenOperationException",
+                "该账号需要先在网站重置初始密码，重置后才能使用启动器登录。");
     }
 }

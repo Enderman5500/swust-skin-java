@@ -191,13 +191,13 @@ public final class MinecraftServerPlugin implements SkinPlugin {
         long total = 0;
         long afk = 0;
         try (PreparedStatement statement = db.prepareStatement("""
-                SELECT s.id, s.name,
+                SELECT s.id, s.name, s.visible,
                        COALESCE(SUM(p.total_millis), 0) AS total_millis,
                        COALESCE(SUM(p.afk_millis), 0) AS afk_millis,
                        MAX(p.last_seen_at) AS last_seen_at
                 FROM player_stats p JOIN servers s ON s.id = p.server_id
                 WHERE p.site_user_id = ?
-                GROUP BY s.id, s.name
+                GROUP BY s.id, s.name, s.visible
                 ORDER BY s.name ASC
                 """)) {
             statement.setString(1, userId);
@@ -205,14 +205,16 @@ public final class MinecraftServerPlugin implements SkinPlugin {
                 while (result.next()) {
                     long serverTotal = result.getLong("total_millis");
                     long serverAfk = Math.min(result.getLong("afk_millis"), serverTotal);
+                    boolean visible = result.getInt("visible") != 0;
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("id", result.getString("id"));
                     item.put("name", result.getString("name"));
+                    item.put("visible", visible);
                     item.put("totalMillis", serverTotal);
                     item.put("afkMillis", serverAfk);
                     item.put("activeMillis", serverTotal - serverAfk);
                     item.put("lastSeenAt", result.getString("last_seen_at"));
-                    item.put("online", isUserOnline(userId, result.getString("id")));
+                    item.put("online", visible && isUserOnline(userId, result.getString("id")));
                     servers.add(item);
                     total += serverTotal;
                     afk += serverAfk;

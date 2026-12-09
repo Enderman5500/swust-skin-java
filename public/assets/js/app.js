@@ -6,6 +6,7 @@ import * as ui from './ui.js';
 import { promptInitialPassword } from './initial-password.js?v=20261117';
 import { render as renderHome } from './pages/home.js';
 import { render as renderLogin } from './pages/login.js';
+import { render as renderLauncherLogin } from './pages/launcher-login.js';
 import { render as renderLibrary } from './pages/library.js';
 import { render as renderPlayers } from './pages/players.js';
 import { render as renderCloset } from './pages/closet.js';
@@ -438,7 +439,7 @@ function renderFooter() {
         )}</a>`
       : '',
     policeNumber
-      ? `<a href="${policeHref}" target="_blank" rel="noopener noreferrer">${ui.escapeHtml(
+      ? `<a class="footer-police" href="${policeHref}" target="_blank" rel="noreferrer"><img src="/assets/brand/beian-police.png" alt="" width="18" height="20" />${ui.escapeHtml(
           policeNumber
         )}</a>`
       : '',
@@ -563,10 +564,9 @@ async function handleRoute() {
   const reducedMotion = prefersReducedMotion();
   const sequence = ++routeSequence;
   const progress = beginRouteProgress();
-  const reuseAdminShell =
-    routeRequiresAdmin(path) &&
-    routeRequiresAdmin(lastPath || '') &&
-    Boolean(mainEl.querySelector('.yd-admin'));
+  // Each route renders into its own host. A slow, stale route can finish
+  // without ever touching the page that is currently visible.
+  const reuseAdminShell = false;
 
   let leavingAnimation = null;
   if (!reuseAdminShell) {
@@ -604,14 +604,16 @@ async function handleRoute() {
   currentCleanup?.();
   currentCleanup = null;
   if (mainEl.contains(document.activeElement)) document.activeElement.blur();
-  if (!reuseAdminShell) {
-    mainEl.innerHTML = '';
-    mainEl.classList.remove('page-enter');
-  }
+  mainEl.querySelectorAll(':scope > .route-page-staged').forEach((node) => node.remove());
+  mainEl.classList.remove('page-enter');
+  const pageHost = document.createElement('div');
+  pageHost.className = 'route-page route-page-staged';
+  mainEl.append(pageHost);
 
   let render = null;
   if (path === '/') render = renderHome;
   else if (path === '/login') render = renderLogin;
+  else if (path === '/launcher-login') render = renderLauncherLogin;
   else if (path === '/library') render = renderLibrary;
   else if (path === '/players') render = renderPlayers;
   else if (path === '/closet') render = renderCloset;
@@ -623,9 +625,12 @@ async function handleRoute() {
   updateHeaderActive();
   document.title = `${state.settings.site_name} · 皮肤站`;
   document.body.classList.toggle('is-home', path === '/');
+  document.body.classList.toggle('is-auth', path === '/login');
+  document.body.classList.toggle('is-launcher-login', path === '/launcher-login');
   document.body.classList.toggle('is-admin', routeRequiresAdmin(path));
 
   if (!render) {
+    pageHost.remove();
     mainEl.innerHTML = `
       <section class="notfound">
         <span class="notfound-code">404</span>
@@ -641,12 +646,17 @@ async function handleRoute() {
     return;
   }
 
+  let cleanup = null;
   try {
-    const cleanup = await render(mainEl, ctx);
-    if (typeof cleanup === 'function') currentCleanup = cleanup;
+    cleanup = await render(pageHost, ctx);
   } catch (error) {
     console.error(error);
+    if (sequence !== routeSequence) {
+      pageHost.remove();
+      return;
+    }
     if (error.status === 401) {
+      pageHost.remove();
       leavingAnimation?.cancel();
       if (routeAnimation === leavingAnimation) routeAnimation = null;
       await refreshAuth();
@@ -665,6 +675,15 @@ async function handleRoute() {
   } finally {
     endRouteProgress(progress);
   }
+
+  if (sequence !== routeSequence) {
+    if (typeof cleanup === 'function') cleanup();
+    pageHost.remove();
+    return;
+  }
+  if (typeof cleanup === 'function') currentCleanup = cleanup;
+  pageHost.classList.remove('route-page-staged');
+  mainEl.replaceChildren(pageHost);
 
   if (lastPath !== path) {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -711,7 +730,10 @@ async function bootstrap() {
         setAuth,
         csrfToken: state.csrfToken,
         email: state.user.email,
-        onDone: () => location.reload(),
+        onDone: () => {
+          location.hash = '#/profile?welcome=1';
+          location.reload();
+        },
       });
       return;
     }

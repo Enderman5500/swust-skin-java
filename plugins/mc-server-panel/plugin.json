@@ -1,8 +1,8 @@
 {
   "id": "mc-server-panel",
   "name": "我的世界服务器面板",
-  "version": "1.0.16",
-  "description": "在皮肤站管理后台创建和管理 Minecraft 服务器实例：进程控制、控制台、玩家、配置文件、文件管理、Java 与临时 SFTP。",
+  "version": "1.0.21",
+  "description": "在皮肤站管理后台创建和管理 Minecraft 服务器实例：进程控制、控制台、玩家、配置文件、文件管理、自动备份、Java 与临时 SFTP。",
   "author": "星空社技术组",
   "mainClass": "cn.edu.swust.mc.skin.plugins.mcserverpanel.McServerPanelPlugin",
   "client": "client.mjs",

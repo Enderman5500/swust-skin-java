@@ -338,8 +338,11 @@ public final class LauncherDomainPlugin implements SkinPlugin {
                 WHERE visible = 1 AND minecraft_server_id IS NOT NULL AND minecraft_server_id <> ''
                 ORDER BY sort_order, name
                 """);
-        for (Map<String, Object> server : servers) {
-            attachStatus(server);
+        // 首页只需要域名展示信息，不等待服务器 SLP 探测；启动器端仍可获取实时状态。
+        if (!"0".equals(request.query("status"))) {
+            for (Map<String, Object> server : servers) {
+                attachStatus(server);
+            }
         }
         List<Map<String, Object>> resources = all("""
                 SELECT * FROM resources WHERE visible = 1 ORDER BY sort_order, name
@@ -371,6 +374,7 @@ public final class LauncherDomainPlugin implements SkinPlugin {
         auth.put("yggdrasilUrl", emptyToNull(yggdrasil));
         auth.put("loginUrl", "/api/auth/login");
         auth.put("playersUrl", "/api/players");
+        auth.put("browserLogin", true);
         out.put("auth", auth);
         Map<String, Object> curseforge = new LinkedHashMap<>();
         curseforge.put("relayUrl", "/api/plugins/launcher-domain/curseforge");

@@ -26,6 +26,8 @@ export async function render(root, ctx) {
   }
 
   const user = me.user;
+  const mustResetPassword = Boolean(user.mustChangePassword);
+  const welcomeProfile = ctx.query.welcome === '1';
   const yggdrasil = ctx.state.home?.yggdrasilUrl || `${location.origin}/api/yggdrasil`;
   const displayName = user.nickname || user.username;
   const roleNames = user.roleNames?.length ? user.roleNames : ['星空社社员'];
@@ -46,6 +48,14 @@ export async function render(root, ctx) {
   ];
 
   root.innerHTML = `
+    ${
+      welcomeProfile
+        ? `<div class="profile-complete-hint">
+            ${icon('sparkles')}
+            <div><strong>欢迎加入星空社</strong><span>请点击右上角“编辑资料”，完善学校、学院、专业等学籍信息。</span></div>
+          </div>`
+        : ''
+    }
     <section class="profile-hero">
       <div class="profile-identity">
         <span data-profile-avatar>${ui.avatarHtml(displayName, { size: 'xl', avatar: user.avatar })}</span>
@@ -61,7 +71,11 @@ export async function render(root, ctx) {
         </div>
       </div>
       <div class="profile-actions">
-        <button class="btn btn-ghost" data-action="edit-profile">${icon('user')}编辑资料</button>
+        ${
+          mustResetPassword
+            ? '<span class="field-hint">请先完成初始密码重置后再编辑资料</span>'
+            : `<button class="btn btn-ghost" data-action="edit-profile">${icon('user')}编辑资料</button>`
+        }
         <button class="btn btn-ghost" data-action="edit-email">${icon('edit')}修改邮箱</button>
         <button class="btn btn-ghost danger-text" data-action="logout">${icon('logout')}退出登录</button>
       </div>
@@ -118,7 +132,10 @@ export async function render(root, ctx) {
       </div>
 
       <aside class="profile-side">
-        <div class="panel compact-panel">
+        ${
+          mustResetPassword
+            ? ''
+            : `<div class="panel compact-panel">
           <div class="panel-head">
             <div><p class="eyebrow">STUDENT PROFILE</p><h2>学籍信息</h2></div>
           </div>
@@ -130,7 +147,8 @@ export async function render(root, ctx) {
               )
               .join('')}
           </dl>
-        </div>
+        </div>`
+        }
 
         <div class="panel">
           <div class="panel-head">
@@ -185,7 +203,7 @@ export async function render(root, ctx) {
     location.reload();
   });
 
-  root.querySelector('[data-action="edit-profile"]')?.addEventListener('click', () => {
+  function openEditProfile() {
     const profileFieldDefs = [
       ['school', '学校', '如：西南科技大学', 80],
       ['college', '学院', '如：计算机科学与技术学院', 80],
@@ -289,7 +307,13 @@ export async function render(root, ctx) {
         },
       ],
     });
-  });
+  }
+
+  root.querySelector('[data-action="edit-profile"]')?.addEventListener('click', openEditProfile);
+  if (welcomeProfile && !mustResetPassword) {
+    openEditProfile();
+    history.replaceState(null, '', '#/profile');
+  }
 
   root.querySelector('[data-action="edit-email"]')?.addEventListener('click', () => {
     const content = document.createElement('div');

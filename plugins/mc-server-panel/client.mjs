@@ -424,7 +424,7 @@ export async function mount(root, ctx) {
     if (action === 'delete') {
       const ok = await ctx.confirm({
         title: '删除实例',
-        message: '删除实例会移除实例目录和所有服务器文件，此操作不可撤销。请确保已经备份。',
+        message: '删除实例会移除实例目录、自动备份和所有服务器文件，此操作不可撤销。请先下载需要保留的备份。',
         confirmText: '删除实例',
         danger: true,
       });

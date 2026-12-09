@@ -31,6 +31,7 @@ export async function renderRoles(main, ctx) {
     <section class="admin-page-head">
       <div><p class="eyebrow">ROLES</p><h2>角色管理</h2><p>角色按部门归属，拥有等级权重与权限集合；系统角色受保护，普通角色可停用后再次启用。</p></div>
       <div class="admin-head-actions">
+        ${can(ctx.user, 'system:role:create') || can(ctx.user, 'system:role:delete') ? `<button class="btn btn-ghost" data-action="manage-departments">${icon('users')}管理部门</button>` : ''}
         ${can(ctx.user, 'system:role:create') ? `<button class="btn btn-primary" data-action="create-role">${icon('plus')}新建角色</button>` : ''}
       </div>
     </section>
@@ -303,6 +304,121 @@ export async function renderRoles(main, ctx) {
     return modal;
   }
 
+  async function openDepartmentManager() {
+    const canCreate = can(ctx.user, 'system:role:create');
+    const canDelete = can(ctx.user, 'system:role:delete');
+    const content = document.createElement('div');
+    content.innerHTML = `
+      <div class="form-stack">
+        ${
+          canCreate
+            ? `<form class="form-stack" data-dept-form>
+                <div class="form-grid two">
+                  <label class="field"><span>部门名称</span><input name="name" required maxlength="64" placeholder="例如 技术组" /></label>
+                  <label class="field"><span>代表色</span><input name="color" type="color" value="#64748b" /></label>
+                </div>
+                <label class="field"><span>说明</span><input name="description" maxlength="200" placeholder="可选" /></label>
+                <div><button class="btn btn-primary" type="submit">${icon('plus')}新建部门</button></div>
+              </form>`
+            : ''
+        }
+        <div class="panel table-panel" data-dept-list>${ui.loadingBlock('正在加载部门…')}</div>
+        <small class="field-hint">系统部门不可删除；普通部门删除后，部门内用户会自动归入根部门；仍有角色或子部门时不能删除。</small>
+      </div>
+    `;
+    const listHost = content.querySelector('[data-dept-list]');
+    const renderList = () => {
+      listHost.innerHTML = departments.length
+        ? `<table class="data-table">
+            <thead><tr><th>部门</th><th>说明</th><th>类型</th><th class="table-actions-col">操作</th></tr></thead>
+            <tbody>
+              ${departments
+                .map(
+                  (dept) => `<tr>
+                    <td data-label="部门"><strong>${ui.escapeHtml(dept.name)}</strong></td>
+                    <td data-label="说明">${ui.escapeHtml(dept.description || '—')}</td>
+                    <td data-label="类型">${dept.deptType === 'NORMAL' ? '普通部门' : '系统部门'}</td>
+                    <td data-label="操作" class="table-actions">
+                      ${
+                        canDelete && dept.deptType === 'NORMAL'
+                          ? `<button class="btn btn-ghost btn-sm danger-text" data-dept-delete="${ui.escapeHtml(
+                              dept.id
+                            )}">${icon('trash')}删除</button>`
+                          : `<span class="field-hint">不可删除</span>`
+                      }
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`
+        : `<div class="empty-state compact"><p>还没有部门</p></div>`;
+    };
+    const reload = async () => {
+      const result = await api.get('/admin/departments');
+      departments = result.items || [];
+      renderList();
+    };
+    content.querySelector('[data-dept-form]')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const button = form.querySelector('button[type="submit"]');
+      ui.setButtonLoading(button, true, '创建中…');
+      try {
+        await api.post('/admin/departments', {
+          name: form.elements.name.value.trim(),
+          description: form.elements.description.value.trim(),
+          color: form.elements.color.value,
+        });
+        ui.setButtonLoading(button, false);
+        ui.toast('部门已创建', 'success');
+        form.reset();
+        form.elements.color.value = '#64748b';
+        state.deptId = '';
+        await reload();
+        await loadMeta();
+        await load();
+      } catch (error) {
+        ui.setButtonLoading(button, false);
+        ui.toast(error.message, 'error');
+      }
+    });
+    listHost.addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-dept-delete]');
+      if (!button) return;
+      const dept = departments.find((item) => String(item.id) === String(button.dataset.deptDelete));
+      if (!dept) return;
+      const confirmed = await ui.confirmDialog({
+        title: '删除部门',
+        message: `确定删除「${dept.name}」吗？部门内用户会自动归入根部门；仍有角色或子部门时不能删除。`,
+        confirmText: '删除部门',
+        danger: true,
+      });
+      if (!confirmed) return;
+      try {
+        await api.del(`/admin/departments/${encodeURIComponent(dept.id)}`);
+        ui.toast('部门已删除', 'success');
+        state.deptId = '';
+        await reload();
+        await loadMeta();
+        await load();
+      } catch (error) {
+        ui.toast(error.message, 'error');
+      }
+    });
+    ui.openModal({
+      title: '部门管理',
+      content,
+      size: 'md',
+      actions: [{ label: '关闭', className: 'btn-ghost' }],
+    });
+    try {
+      await reload();
+    } catch (error) {
+      listHost.innerHTML = `<div class="empty-state compact"><p>${ui.escapeHtml(error.message)}</p></div>`;
+    }
+  }
+
   search.addEventListener(
     'input',
     ui.debounce(() => {
@@ -327,6 +443,10 @@ export async function renderRoles(main, ctx) {
     if (!button) return;
     if (button.dataset.action === 'create-role') {
       openEditor();
+      return;
+    }
+    if (button.dataset.action === 'manage-departments') {
+      openDepartmentManager();
       return;
     }
     const role = rows.find((item) => String(item.id) === String(button.dataset.id));

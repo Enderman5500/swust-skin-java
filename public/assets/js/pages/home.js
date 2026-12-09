@@ -413,7 +413,7 @@ export async function render(root, ctx) {
   const yggdrasilUrl = home.yggdrasilUrl;
   let launcherDomain = null;
   try {
-    launcherDomain = await api.get('/plugins/launcher-domain/manifest');
+    launcherDomain = await api.get('/plugins/launcher-domain/manifest', { status: 0 });
   } catch {}
 
   root.innerHTML = `

@@ -29,6 +29,7 @@ public final class McServerPanelPlugin implements SkinPlugin {
     private SftpService sftp;
     private PortRegistry ports;
     private DomainChecker domains;
+    private BackupService backups;
 
     @Override
     public void activate(PluginContext context) throws Exception {
@@ -43,6 +44,8 @@ public final class McServerPanelPlugin implements SkinPlugin {
         this.sftp = new SftpService(context, store);
         this.ports = new PortRegistry(context);
         this.domains = new DomainChecker();
+        this.backups = new BackupService(context, store);
+        this.backups.start();
 
         admin("GET", "/admin/instances", this::list);
         admin("POST", "/admin/instances", this::create);
@@ -74,6 +77,10 @@ public final class McServerPanelPlugin implements SkinPlugin {
         admin("POST", "/admin/files/decompress", this::fileDecompress);
         admin("POST", "/admin/files/upload", this::fileUpload);
         admin("GET", "/admin/files/download", this::fileDownload);
+        admin("GET", "/admin/backups", this::backupList);
+        admin("PUT", "/admin/backup/settings", this::backupSettings);
+        admin("POST", "/admin/backup/run", this::backupRun);
+        admin("GET", "/admin/backup/download", this::backupDownload);
         admin("GET", "/admin/java", this::javaOverview);
         admin("POST", "/admin/java/manual", this::javaManual);
         admin("DELETE", "/admin/java/manual", this::javaRemoveManual);
@@ -92,8 +99,10 @@ public final class McServerPanelPlugin implements SkinPlugin {
     public void deactivate() {
         if (processes != null) processes.shutdownAll();
         if (sftp != null) sftp.shutdown();
+        if (backups != null) backups.shutdown();
         processes = null;
         sftp = null;
+        backups = null;
         store = null;
         context = null;
     }
@@ -143,6 +152,14 @@ public final class McServerPanelPlugin implements SkinPlugin {
             int maxMemory = Math.max(256, Math.min(65536, number(body.get("maxMemoryMb"), 1024)));
             InstanceStore.Instance instance = store.create(name, port, startup, cpuCores, maxMemory);
             config.enforcePort(instance);
+            // 创建后后台准备与实例 Java 版本匹配的基础镜像；首次启动前也会再次校验。
+            Thread.ofVirtual().name("mc-image-" + instance.id()).start(() -> {
+                try {
+                    processes.prepareContainerImage(instance);
+                } catch (Exception e) {
+                    context.warn("实例基础镜像准备失败：" + e.getMessage());
+                }
+            });
             return Map.of("instance", detailView(instance), "allocatedPort", port);
         }
     }
@@ -155,6 +172,7 @@ public final class McServerPanelPlugin implements SkinPlugin {
     private Object delete(PluginRequest request) throws IOException {
         InstanceStore.Instance instance = instance(request);
         processes.remove(instance.id());
+        backups.deleteAll(instance.id());
         store.delete(instance);
         return Map.of("deleted", true);
     }
@@ -380,6 +398,29 @@ public final class McServerPanelPlugin implements SkinPlugin {
         return files.download(instance(request), request.query("path"));
     }
 
+    private Object backupList(PluginRequest request) {
+        return backups.view(instance(request));
+    }
+
+    private Object backupSettings(PluginRequest request) throws IOException {
+        Map<String, Object> body = request.json();
+        InstanceStore.Instance instance = instance(request, body);
+        return backups.update(instance, body);
+    }
+
+    private Object backupRun(PluginRequest request) throws IOException {
+        Map<String, Object> body = request.json();
+        InstanceStore.Instance instance = instance(request, body);
+        Map<String, Object> created = backups.run(instance);
+        Map<String, Object> data = new LinkedHashMap<>(backups.view(instance));
+        data.put("created", created);
+        return data;
+    }
+
+    private Object backupDownload(PluginRequest request) throws IOException {
+        return backups.download(instance(request), request.query("name"));
+    }
+
     private Object javaOverview(PluginRequest request) {
         return java.overview();
     }
@@ -441,6 +482,7 @@ public final class McServerPanelPlugin implements SkinPlugin {
         data.put("java", java.overview());
         data.put("tokens", sftp.list());
         data.put("sftp", sftp.settings());
+        data.put("backup", backups.view(instance));
         data.put("directory", store.dir(instance).toString());
         return data;
     }

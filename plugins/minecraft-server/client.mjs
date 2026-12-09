@@ -46,26 +46,24 @@ function renderServers(servers, tools) {
   `;
 }
 
-function renderMyTime(data, tools) {
+function timeTable(servers, tools) {
   const { escapeHtml, timeAgo } = tools;
-  if (!data || !data.servers?.length) {
-    return `<div class="empty-state compact"><p>还没有匹配到你的游戏角色在线记录。</p></div>`;
-  }
   return `
-    <div class="mc-time-summary">
-      <div><strong>${formatDuration(data.totalMillis)}</strong><span>总在线</span></div>
-      <div><strong>${formatDuration(data.activeMillis)}</strong><span>活跃</span></div>
-      <div><strong>${formatDuration(data.afkMillis)}</strong><span>挂机</span></div>
-    </div>
     <div class="table-panel mc-time-table">
       <table class="data-table">
         <thead><tr><th>服务器</th><th>总在线</th><th>活跃</th><th>挂机</th><th>最后在线</th></tr></thead>
         <tbody>
-          ${data.servers
+          ${servers
             .map(
               (server) => `
             <tr>
-              <td data-label="服务器"><strong>${escapeHtml(server.name)}</strong>${server.online ? ' <span class="status-pill online"><span class="status-dot"></span>在线</span>' : ''}</td>
+              <td data-label="服务器"><strong>${escapeHtml(server.name)}</strong>${
+                server.closed
+                  ? ' <span class="status-pill offline"><span class="status-dot"></span>已关闭</span>'
+                  : server.online
+                    ? ' <span class="status-pill online"><span class="status-dot"></span>在线</span>'
+                    : ''
+              }</td>
               <td data-label="总在线">${formatDuration(server.totalMillis)}</td>
               <td data-label="活跃">${formatDuration(server.activeMillis)}</td>
               <td data-label="挂机">${formatDuration(server.afkMillis)}</td>
@@ -77,6 +75,45 @@ function renderMyTime(data, tools) {
         </tbody>
       </table>
     </div>
+  `;
+}
+
+function renderMyTime(data, tools) {
+  if (!data || !data.servers?.length) {
+    return `<div class="empty-state compact"><p>还没有匹配到你的游戏角色在线记录。</p></div>`;
+  }
+  const visible = data.servers.filter((server) => server.visible !== false);
+  const closed = data.servers.filter((server) => server.visible === false);
+  let rows = visible;
+  if (closed.length) {
+    let totalMillis = 0;
+    let activeMillis = 0;
+    let afkMillis = 0;
+    let lastSeenAt = null;
+    for (const server of closed) {
+      totalMillis += Number(server.totalMillis || 0);
+      activeMillis += Number(server.activeMillis || 0);
+      afkMillis += Number(server.afkMillis || 0);
+      if (server.lastSeenAt && (!lastSeenAt || server.lastSeenAt > lastSeenAt)) lastSeenAt = server.lastSeenAt;
+    }
+    rows = [...visible, {
+      id: 'closed-servers',
+      name: '已关闭的服务器',
+      totalMillis,
+      activeMillis,
+      afkMillis,
+      lastSeenAt,
+      closed: true,
+    }];
+  }
+  return `
+    <div class="mc-time-summary">
+      <div><strong>${formatDuration(data.totalMillis)}</strong><span>总在线</span></div>
+      <div><strong>${formatDuration(data.activeMillis)}</strong><span>活跃</span></div>
+      <div><strong>${formatDuration(data.afkMillis)}</strong><span>挂机</span></div>
+    </div>
+    ${closed.length ? '<p class="field-hint">“已关闭的服务器”是所有不公开服务器的合计。</p>' : ''}
+    ${rows.length ? timeTable(rows, tools) : '<div class="empty-state compact"><p>公开服务器暂无在线记录。</p></div>'}
   `;
 }
 

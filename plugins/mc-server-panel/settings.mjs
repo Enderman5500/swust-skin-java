@@ -1,4 +1,17 @@
-import { API, esc, formatDateTime, setLoading } from './util.mjs';
+import { API, esc, formatBytes, formatDateTime, setLoading } from './util.mjs';
+
+const DEFAULT_BACKUP_INTERVALS = [
+  { minutes: 30, label: '30 分钟' },
+  { minutes: 60, label: '1 小时' },
+  { minutes: 180, label: '3 小时' },
+  { minutes: 360, label: '6 小时' },
+  { minutes: 720, label: '12 小时' },
+  { minutes: 1440, label: '1 天' },
+  { minutes: 4320, label: '3 天' },
+  { minutes: 10080, label: '7 天' },
+  { minutes: 21600, label: '15 天' },
+  { minutes: 43200, label: '1 个月（30 天）' },
+];
 
 export async function openInstanceSettings(ctx, instance, detail, onChange, container = null) {
   const content = document.createElement('div');
@@ -6,6 +19,15 @@ export async function openInstanceSettings(ctx, instance, detail, onChange, cont
   let ports = detail.availablePorts || [];
   let current = instance;
   let runtime = detail.runtime || current.runtime || {};
+  let backup = detail.backup || current.backup || {
+    enabled: false,
+    intervalMinutes: 1440,
+    retention: 3,
+    lastAt: '',
+    nextAt: '',
+    running: false,
+    items: [],
+  };
   const modal = container ? null : ctx.ui.openModal({
     title: `实例设置 · ${instance.name}`,
     content,
@@ -95,8 +117,92 @@ export async function openInstanceSettings(ctx, instance, detail, onChange, cont
           <p class="field-hint">DNS 检查只判断域名是否能解析到地址，不会修改 DNS 记录。</p>
         </form>
       </section>
+
+      <section class="mcp-settings-section">
+        <div class="mcp-section-head">
+          <div><p class="eyebrow">AUTO BACKUP</p><h3>自动备份</h3><p>按选定间隔把实例目录的全部文件打包为 ZIP，并在超过留存数量时删除最旧的备份。</p></div>
+          <span class="status-pill ${backup.enabled ? 'online' : 'offline'}"><span class="status-dot"></span>${backup.enabled ? '已开启' : '已关闭'}</span>
+        </div>
+        <form class="form-stack" data-backup-form>
+          <label class="mcp-backup-switch">
+            <span class="mcp-switch">
+              <input type="checkbox" name="enabled" ${backup.enabled ? 'checked' : ''} />
+              <i></i><span data-backup-switch-text>${backup.enabled ? '自动备份已开启' : '自动备份已关闭'}</span>
+            </span>
+            <span>开启后由服务端定时执行，不会中断正在运行的服务器。</span>
+          </label>
+          <div class="form-grid two">
+            <label class="field"><span>备份间隔</span>
+              <select name="intervalMinutes">${intervalOptionsHtml()}</select>
+            </label>
+            <label class="field"><span>留存数量（1–${backup.maxRetention || 10}）</span>
+              <input name="retention" type="number" min="1" max="${backup.maxRetention || 10}" step="1" required value="${backup.retention || 3}" />
+            </label>
+          </div>
+          <p class="field-hint">上次备份：${backup.lastAt ? formatDateTime(backup.lastAt) : '暂无'} · 下次备份：${
+            backup.enabled ? (backup.nextAt ? formatDateTime(backup.nextAt) : '等待调度') : '未开启'
+          } · 最多保留 ${backup.retention || 3} 份。</p>
+          <div class="mcp-backup-actions">
+            <button class="btn btn-primary" type="submit" data-save-backup>${ctx.icon('check')}保存备份设置</button>
+            <button class="btn btn-ghost" type="button" data-run-backup ${backup.running ? 'disabled' : ''}>${
+              ctx.icon('archive')
+            }${backup.running ? '备份中…' : '立即备份'}</button>
+            <button class="btn btn-ghost" type="button" data-refresh-backup>${ctx.icon('refresh')}刷新列表</button>
+          </div>
+        </form>
+        <div class="mcp-backup-list" data-backup-list>${backupItemsHtml()}</div>
+        <p class="field-hint">备份文件保存在插件私有目录 <code>${esc(backup.directory || '')}</code>，不在实例目录内，因此不会被再次打包。</p>
+      </section>
     `;
     bind();
+  }
+
+  function intervalOptionsHtml() {
+    const items = backup.intervals?.length ? backup.intervals : DEFAULT_BACKUP_INTERVALS;
+    const selected = Number(backup.intervalMinutes) || 1440;
+    return items
+      .map(
+        (item) =>
+          `<option value="${Number(item.minutes)}" ${Number(item.minutes) === selected ? 'selected' : ''}>${esc(
+            item.label
+          )}</option>`
+      )
+      .join('');
+  }
+
+  function backupItemsHtml() {
+    const items = backup.items || [];
+    if (backup.running) return '<div class="mcp-backup-empty">正在打包实例文件…</div>';
+    if (!items.length) {
+      return '<p class="field-hint">还没有备份文件。开启自动备份或点击“立即备份”。</p>';
+    }
+    return items
+      .map((item) => {
+        const query = new URLSearchParams({ instance: current.id, name: item.name });
+        return `
+          <div class="mcp-backup-row">
+            <span class="mcp-backup-icon">${ctx.icon('archive')}</span>
+            <div class="mcp-backup-meta">
+              <strong>${esc(item.name)}</strong>
+              <span>${formatDateTime(item.createdAt)} · ${formatBytes(item.size)}</span>
+            </div>
+            <a class="btn btn-ghost btn-sm" href="/api${API}/admin/backup/download?${query.toString()}" download="${esc(
+              item.name
+            )}">${ctx.icon('download')}下载</a>
+          </div>`;
+      })
+      .join('');
+  }
+
+  function applyBackup(next) {
+    backup = {
+      ...backup,
+      ...next,
+      items: next.items || [],
+      intervals: next.intervals?.length ? next.intervals : backup.intervals,
+    };
+    current = { ...current, backup };
+    onChange?.({ backup });
   }
 
   function normalizeRows() {
@@ -426,6 +532,59 @@ export async function openInstanceSettings(ctx, instance, detail, onChange, cont
         }
         ctx.toast('域名设置已保存', 'success');
         onChange?.(updated.instance || current);
+      } catch (error) {
+        ctx.toast(error.message, 'error');
+        setLoading(ctx, button, false);
+      }
+    });
+
+    const backupForm = content.querySelector('[data-backup-form]');
+    backupForm?.querySelector('input[name="enabled"]')?.addEventListener('change', (event) => {
+      const text = content.querySelector('[data-backup-switch-text]');
+      if (text) text.textContent = event.currentTarget.checked ? '自动备份已开启' : '自动备份已关闭';
+    });
+
+    backupForm?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = backupForm.querySelector('[data-save-backup]');
+      setLoading(ctx, button, true, '保存中…');
+      try {
+        const result = await ctx.api.put(`${API}/admin/backup/settings`, {
+          instance: current.id,
+          enabled: backupForm.elements.enabled.checked,
+          intervalMinutes: Number(backupForm.elements.intervalMinutes.value),
+          retention: Number(backupForm.elements.retention.value),
+        });
+        applyBackup(result);
+        ctx.toast('备份设置已保存', 'success');
+        render();
+      } catch (error) {
+        ctx.toast(error.message, 'error');
+        setLoading(ctx, button, false);
+      }
+    });
+
+    content.querySelector('[data-run-backup]')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      setLoading(ctx, button, true, '备份中…');
+      try {
+        const result = await ctx.api.post(`${API}/admin/backup/run`, { instance: current.id });
+        applyBackup(result);
+        ctx.toast(`备份完成：${result.created?.name || '已生成备份'}`, 'success');
+        render();
+      } catch (error) {
+        ctx.toast(error.message, 'error');
+        setLoading(ctx, button, false);
+      }
+    });
+
+    content.querySelector('[data-refresh-backup]')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      setLoading(ctx, button, true, '刷新中…');
+      try {
+        const result = await ctx.api.get(`${API}/admin/backups`, { instance: current.id });
+        applyBackup(result);
+        render();
       } catch (error) {
         ctx.toast(error.message, 'error');
         setLoading(ctx, button, false);
