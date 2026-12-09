@@ -73,6 +73,8 @@ public final class Plugins {
         for (Record record : new ArrayList<>(records.values())) {
             if (record.enabled) load(record.id);
         }
+        // 插件权限必须在启动时补齐：launcher-domain 等插件的启动器接口依赖访客权限。
+        syncPermissions();
     }
 
     public synchronized Map<String, Object> scan() {
@@ -263,6 +265,7 @@ public final class Plugins {
         for (Record record : new ArrayList<>(records.values())) {
             if (record.enabled) load(record.id);
         }
+        syncPermissions();
     }
 
     public synchronized Map<String, Object> install(byte[] archive) {
@@ -356,6 +359,7 @@ public final class Plugins {
                 } catch (IOException ignored) {
                 }
             }
+            syncPermissions();
             Map<String, Object> result = listAdmin();
             result.put("installedId", id);
             result.put("updated", update);
