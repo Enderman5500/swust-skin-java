@@ -338,6 +338,15 @@ final class JavaManager {
         }
     }
 
+    /** 读取某个 Java home 的主版本，用于选择匹配的容器基础镜像。 */
+    int majorFor(Path javaHome) {
+        if (javaHome == null) return 0;
+        Path binary = javaHome.resolve("bin").resolve(isWindows() ? "java.exe" : "java");
+        if (!Files.isExecutable(binary)) return 0;
+        JavaInfo info = inspect(binary.toString(), "镜像选择");
+        return info == null ? 0 : info.major();
+    }
+
     private List<String> pathJava() {
         List<String> result = new ArrayList<>();
         String path = System.getenv("PATH");

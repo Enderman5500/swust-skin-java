@@ -171,21 +171,26 @@ X-API-Key: sk_xxxxxxxxx</pre>
       ui.toast('没有可用的用户', 'error');
       return;
     }
+    const defaultUser = users.find((user) => user.id === ctx.user?.id) || users[0];
+    const orderedUsers = [defaultUser, ...users.filter((user) => user !== defaultUser)];
     const content = document.createElement('div');
     content.innerHTML = `
       <form class="form-stack">
         <label class="field"><span>密钥名称</span><input name="name" maxlength="60" required placeholder="例如 社团机器人" /></label>
         <label class="field"><span>所属用户</span>
           <select name="userId" data-user-select required>
-            ${users
+            ${orderedUsers
               .map(
                 (user) =>
-                  `<option value="${ui.escapeHtml(user.id)}">${ui.escapeHtml(
-                    user.nickname || user.username
-                  )}（@${ui.escapeHtml(user.username)}）</option>`
+                  `<option value="${ui.escapeHtml(user.id)}"${
+                    user.id === defaultUser.id ? ' selected' : ''
+                  }>${ui.escapeHtml(user.nickname || user.username)}（@${ui.escapeHtml(
+                    user.username
+                  )}）</option>`
               )
               .join('')}
           </select>
+          <small class="field-hint">默认是当前登录用户；只有为机器人或专用服务账号代建密钥时才需要切换。</small>
         </label>
         <label class="field"><span>有效期</span>
           <select name="expiresInDays">
@@ -262,7 +267,7 @@ X-API-Key: sk_xxxxxxxxx</pre>
     content.querySelector('[data-user-select]')?.addEventListener('change', (event) => {
       loadPermissions(event.target.value);
     });
-    loadPermissions(users[0].id);
+    loadPermissions(defaultUser.id);
 
     ui.openModal({
       title: '新建 API 密钥',

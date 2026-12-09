@@ -175,7 +175,7 @@ public final class AdminRoutes {
             assertCanManage(ctx.user, target);
             Map<String, Object> body = ctx.json();
             Map<String, Object> payload = new LinkedHashMap<>();
-            for (String field : List.of("username", "nickname", "email", "phone", "qq", "emailVerified", "playerLimit")) {
+            for (String field : List.of("username", "nickname", "email", "phone", "qq", "emailVerified", "playerLimit", "fields")) {
                 if (body.containsKey(field)) payload.put(field, body.get(field));
             }
             AuthUser updated = Users.update(app.db, target.id, payload);
@@ -288,6 +288,17 @@ public final class AdminRoutes {
         router.get("/api/admin/departments", ctx -> {
             Auth.requirePermission(ctx, "system:dept:view");
             ctx.ok(Map.of("items", Roles.departments(app.db)));
+        });
+
+        router.post("/api/admin/departments", ctx -> {
+            Auth.requirePermission(ctx, "system:role:create");
+            ctx.ok(Map.of("department", Roles.createDepartment(app.db, app.config, ctx.json())), 201);
+        });
+
+        router.delete("/api/admin/departments/:id", ctx -> {
+            Auth.requirePermission(ctx, "system:role:delete");
+            Roles.deleteDepartment(app.db, ctx.param("id"));
+            ctx.ok(Map.of("deleted", true));
         });
 
         router.post("/api/admin/roles", ctx -> {

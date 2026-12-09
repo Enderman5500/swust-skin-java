@@ -8,6 +8,14 @@ import java.util.Map;
 import java.util.Set;
 
 public final class Users {
+    private static final Map<String, Integer> PROFILE_FIELDS = Map.of(
+            "school", 80,
+            "college", 80,
+            "major", 80,
+            "className", 80,
+            "realName", 40,
+            "studentId", 40);
+
     private Users() {
     }
 
@@ -161,11 +169,29 @@ public final class Users {
                 : row.get("player_limit") == null
                         ? Players.DEFAULT_PER_USER
                         : Authz.num(row.get("player_limit"));
+        Map<String, Object> fields = new LinkedHashMap<>();
+        if (user.fields instanceof Map<?, ?> existing) {
+            for (Map.Entry<?, ?> entry : existing.entrySet()) {
+                fields.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        if (input.containsKey("fields")) {
+            if (!(input.get("fields") instanceof Map<?, ?> patchFields)) {
+                throw Web.badRequest("资料字段格式不正确");
+            }
+            for (Map.Entry<String, Integer> entry : PROFILE_FIELDS.entrySet()) {
+                if (!patchFields.containsKey(entry.getKey())) continue;
+                String value = Security.sanitize(Authz.str(patchFields.get(entry.getKey())), entry.getValue()).trim();
+                if (value.isEmpty()) fields.remove(entry.getKey());
+                else fields.put(entry.getKey(), value);
+            }
+        }
         db.update("""
                 UPDATE users SET username = ?, nickname = ?, email = ?, phone = ?, qq = ?,
-                  email_verified = ?, player_limit = ?, update_time = ?, version = version + 1 WHERE id = ?
+                  email_verified = ?, player_limit = ?, fields = ?, update_time = ?,
+                  version = version + 1 WHERE id = ?
                 """, username, nickname, email, phone.isEmpty() ? null : phone, qq.isEmpty() ? null : qq,
-                emailVerified, playerLimit, now, user.id);
+                emailVerified, playerLimit, Json.stringify(fields), now, user.id);
 
         if (input.containsKey("depts")) {
             List<Map<String, Object>> depts = mapList(input.get("depts"));

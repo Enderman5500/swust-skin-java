@@ -124,6 +124,8 @@ public final class MinecraftServerPlugin implements SkinPlugin {
                       site_player_name TEXT,
                       total_millis INTEGER NOT NULL DEFAULT 0,
                       afk_millis INTEGER NOT NULL DEFAULT 0,
+                      base_total_millis INTEGER NOT NULL DEFAULT 0,
+                      base_afk_millis INTEGER NOT NULL DEFAULT 0,
                       last_seen_at TEXT NOT NULL,
                       updated_at TEXT NOT NULL,
                       PRIMARY KEY (server_id, uuid)
@@ -146,6 +148,8 @@ public final class MinecraftServerPlugin implements SkinPlugin {
         ensureColumn("servers", "visible", "INTEGER NOT NULL DEFAULT 1");
         ensureColumn("servers", "sort_order", "INTEGER NOT NULL DEFAULT 0");
         ensureColumn("servers", "alt_hosts", "TEXT NOT NULL DEFAULT '[]'");
+        ensureColumn("player_stats", "base_total_millis", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("player_stats", "base_afk_millis", "INTEGER NOT NULL DEFAULT 0");
     }
 
     private void ensureColumn(String table, String column, String definition) throws SQLException {
@@ -191,13 +195,14 @@ public final class MinecraftServerPlugin implements SkinPlugin {
         long total = 0;
         long afk = 0;
         try (PreparedStatement statement = db.prepareStatement("""
-                SELECT s.id, s.name,
-                       COALESCE(SUM(p.total_millis), 0) AS total_millis,
-                       COALESCE(SUM(p.afk_millis), 0) AS afk_millis,
+                SELECT s.id, s.name, s.visible,
+                       COALESCE(SUM(p.total_millis + p.base_total_millis), 0) AS total_millis,
+                       COALESCE(SUM(MIN(p.afk_millis + p.base_afk_millis,
+                                       p.total_millis + p.base_total_millis)), 0) AS afk_millis,
                        MAX(p.last_seen_at) AS last_seen_at
                 FROM player_stats p JOIN servers s ON s.id = p.server_id
                 WHERE p.site_user_id = ?
-                GROUP BY s.id, s.name
+                GROUP BY s.id, s.name, s.visible
                 ORDER BY s.name ASC
                 """)) {
             statement.setString(1, userId);
@@ -205,14 +210,16 @@ public final class MinecraftServerPlugin implements SkinPlugin {
                 while (result.next()) {
                     long serverTotal = result.getLong("total_millis");
                     long serverAfk = Math.min(result.getLong("afk_millis"), serverTotal);
+                    boolean visible = result.getInt("visible") != 0;
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("id", result.getString("id"));
                     item.put("name", result.getString("name"));
+                    item.put("visible", visible);
                     item.put("totalMillis", serverTotal);
                     item.put("afkMillis", serverAfk);
                     item.put("activeMillis", serverTotal - serverAfk);
                     item.put("lastSeenAt", result.getString("last_seen_at"));
-                    item.put("online", isUserOnline(userId, result.getString("id")));
+                    item.put("online", visible && isUserOnline(userId, result.getString("id")));
                     servers.add(item);
                     total += serverTotal;
                     afk += serverAfk;
@@ -417,15 +424,17 @@ public final class MinecraftServerPlugin implements SkinPlugin {
         long totalMillis = 0;
         long afkMillis = 0;
         try (PreparedStatement statement = db.prepareStatement("""
-                SELECT p.*, s.name AS server_name
+                SELECT p.*, s.name AS server_name,
+                       p.total_millis + p.base_total_millis AS effective_total_millis,
+                       p.afk_millis + p.base_afk_millis AS effective_afk_millis
                 FROM player_stats p JOIN servers s ON s.id = p.server_id
-                ORDER BY p.total_millis DESC, p.last_seen_at DESC
+                ORDER BY (p.total_millis + p.base_total_millis) DESC, p.last_seen_at DESC
                 LIMIT 1000
                 """);
              ResultSet result = statement.executeQuery()) {
             while (result.next()) {
-                long total = result.getLong("total_millis");
-                long afk = Math.min(result.getLong("afk_millis"), total);
+                long total = result.getLong("effective_total_millis");
+                long afk = Math.min(result.getLong("effective_afk_millis"), total);
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("serverId", result.getString("server_id"));
                 item.put("serverName", result.getString("server_name"));

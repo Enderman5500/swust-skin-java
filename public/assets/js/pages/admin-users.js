@@ -39,6 +39,39 @@ function passwordError(password) {
   return null;
 }
 
+const PROFILE_FIELD_DEFS = [
+  ['school', '学校', '如：西南科技大学', 80],
+  ['college', '学院', '如：计算机科学与技术学院', 80],
+  ['major', '专业', '如：软件工程', 80],
+  ['className', '班级', '如：软件 2201', 80],
+  ['realName', '姓名', '真实姓名', 40],
+  ['studentId', '学号', '学号', 40],
+];
+
+function profileFields(user) {
+  return user?.fields && typeof user.fields === 'object' && !Array.isArray(user.fields) ? user.fields : {};
+}
+
+function profileValue(user, key) {
+  return String(profileFields(user)[key] || '').trim();
+}
+
+function profileSummaryHtml(user) {
+  const fields = profileFields(user);
+  const name = String(fields.realName || '').trim();
+  const studentId = String(fields.studentId || '').trim();
+  const school = ['school', 'college', 'major', 'className']
+    .map((key) => String(fields[key] || '').trim())
+    .filter(Boolean)
+    .join(' · ');
+  if (!name && !studentId && !school) return '<span class="muted">未填写</span>';
+  return `<div class="user-profile-cell">
+    ${name ? `<strong>${ui.escapeHtml(name)}</strong>` : ''}
+    ${school ? `<span>${ui.escapeHtml(school)}</span>` : ''}
+    ${studentId ? `<small>学号 ${ui.escapeHtml(studentId)}</small>` : ''}
+  </div>`;
+}
+
 export async function renderUsers(main, ctx) {
   const state = { q: '', status: '', roleId: '', page: 1, pageSize: 10 };
   let roleOptions = [];
@@ -54,7 +87,7 @@ export async function renderUsers(main, ctx) {
       </div>
     </section>
     <div class="toolbar user-toolbar">
-      <label class="search-box">${icon('search')}<input type="search" placeholder="搜索用户名、昵称、邮箱、手机或 QQ" data-search /></label>
+      <label class="search-box">${icon('search')}<input type="search" placeholder="搜索用户名、昵称或邮箱" data-search /></label>
       <div class="toolbar-right">
         <label class="select-box"><select data-status-filter>
           <option value="">全部状态</option>
@@ -115,7 +148,7 @@ export async function renderUsers(main, ctx) {
       rows = data.items;
       tableHost.innerHTML = `
         <table class="data-table user-table">
-          <thead><tr><th>用户</th><th>角色</th><th>部门</th><th>状态</th><th>角色额度</th><th>材质</th><th class="table-actions-col">操作</th></tr></thead>
+          <thead><tr><th>用户</th><th>学籍资料</th><th>角色</th><th>部门</th><th>状态</th><th>角色额度</th><th>材质</th><th class="table-actions-col">操作</th></tr></thead>
           <tbody>
             ${data.items
               .map(
@@ -129,6 +162,7 @@ export async function renderUsers(main, ctx) {
                       user.username
                     )} · ${ui.escapeHtml(user.email || '未设置邮箱')}</span></div></div>
                   </td>
+                  <td data-label="学籍资料">${profileSummaryHtml(user)}</td>
                   <td data-label="角色"><div class="role-chip-list">${roleChips(user)}</div></td>
                   <td data-label="部门">${ui.escapeHtml(user.deptNames?.join(' / ') || '未分配')}</td>
                   <td data-label="状态">${statusPill(user.status)}</td>
@@ -299,14 +333,6 @@ export async function renderUsers(main, ctx) {
           <label class="field"><span>邮箱</span><input name="email" type="email" required value="${ui.escapeHtml(
             user?.email || ''
           )}" /></label>
-          <label class="field"><span>手机号</span><input name="phone" maxlength="20" value="${ui.escapeHtml(
-            user?.phone || ''
-          )}" placeholder="可选，11 位手机号" /></label>
-        </div>
-        <div class="form-grid two">
-          <label class="field"><span>QQ</span><input name="qq" maxlength="20" value="${ui.escapeHtml(
-            user?.qq || ''
-          )}" placeholder="可选" /></label>
           ${
             isEdit
               ? String(user.id) !== String(ctx.user.id)
@@ -315,6 +341,25 @@ export async function renderUsers(main, ctx) {
               : `<label class="field"><span>初始密码</span><input name="password" type="password" required minlength="6" placeholder="至少 6 位，字母数字组合" /></label>`
           }
         </div>
+        ${
+          isEdit
+            ? `<div class="field">
+                <span>学籍资料</span>
+                <div class="form-grid two">
+                  ${PROFILE_FIELD_DEFS.map(
+                    ([key, label, placeholder, maxlength]) => `
+                      <label class="field">
+                        <span>${label}</span>
+                        <input name="profile_${key}" maxlength="${maxlength}" value="${ui.escapeHtml(
+                          profileValue(user, key)
+                        )}" placeholder="${placeholder}" />
+                      </label>`
+                  ).join('')}
+                </div>
+                <small class="field-hint">来自个人中心资料，可用于成员登记和后续信息导出。</small>
+              </div>`
+            : ''
+        }
         <label class="switch-field">
           <span><strong>邮箱已验证</strong><small>对应用户字段 emailVerified。</small></span>
           <input type="checkbox" name="emailVerified" ${user?.emailVerified !== false ? 'checked' : ''} />
@@ -364,11 +409,15 @@ export async function renderUsers(main, ctx) {
               username: form.elements.username.value.trim(),
               nickname: form.elements.nickname.value.trim(),
               email: form.elements.email.value.trim(),
-              phone: form.elements.phone.value.trim(),
-              qq: form.elements.qq.value.trim(),
               emailVerified: form.elements.emailVerified.checked,
               playerLimit: Number(form.elements.playerLimit.value),
             };
+            if (isEdit) {
+              payload.fields = {};
+              for (const [key] of PROFILE_FIELD_DEFS) {
+                payload.fields[key] = form.elements[`profile_${key}`]?.value.trim() || '';
+              }
+            }
             ui.setButtonLoading(button, true, '保存中…');
             try {
               if (!isEdit) {

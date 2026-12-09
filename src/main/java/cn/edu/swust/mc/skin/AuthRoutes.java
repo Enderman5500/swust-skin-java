@@ -160,6 +160,90 @@ public final class AuthRoutes {
             ctx.ok(data, 200, Map.of("Set-Cookie", Authz.str(session.get("cookie"))));
         });
 
+        router.post("/api/auth/forgot-password/code", ctx -> {
+            if (!app.mail.enabled()) {
+                throw new Web.HttpError(503, "mail_disabled", "邮件服务暂未启用，请联系管理员");
+            }
+            Map<String, Object> body = ctx.json();
+            String email = Authz.str(body.get("email")).trim().toLowerCase();
+            if (!Security.validEmail(email)) {
+                throw new Web.HttpError(400, "invalid_email", "请输入有效的邮箱地址");
+            }
+            String ip = Web.clientIp(ctx.exchange, app.config.trustProxy);
+            LocalDate today = LocalDate.now(ZoneId.systemDefault());
+            long untilMidnight = Math.max(1000L,
+                    today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                            - Instant.now().toEpochMilli());
+            app.rateLimiter.hit("forgot-password-ip:" + ip + ":" + today, 30, untilMidnight,
+                    "该 IP 今日找回密码请求次数已达上限，请明天再试");
+
+            Map<String, Object> user = app.db.one("""
+                    SELECT id FROM users
+                    WHERE email = ? COLLATE NOCASE AND status = 'ACTIVE'
+                    LIMIT 1
+                    """, email);
+            // 不暴露邮箱是否注册：未注册邮箱也返回同样的成功提示。
+            if (user == null) {
+                ctx.ok(Map.of("ok", true, "expiresIn", PasswordResetCodes.CODE_MINUTES * 60));
+                return;
+            }
+            String userId = Authz.str(user.get("id"));
+            long wait = PasswordResetCodes.dailyWaitSeconds(app.db, userId);
+            if (wait > 0) {
+                throw new Web.HttpError(429, "password_reset_daily_limit",
+                        "该账号今天已经申请过密码重置，请明天再试", Map.of("retryAfter", wait));
+            }
+            String code = EmailCodes.generate();
+            PasswordResetCodes.store(app.db, userId, email, code, ip);
+            try {
+                app.mail.sendVerificationCode(email, code, PasswordResetCodes.CODE_MINUTES,
+                        Settings.get(app.db, "site_name"), Settings.get(app.db, "site_short_name"));
+            } catch (Exception e) {
+                PasswordResetCodes.clearUnused(app.db, userId);
+                Log.error("发送找回密码验证码失败：" + e.getMessage());
+                throw new Web.HttpError(502, "mail_send_failed", "验证码发送失败，请稍后再试");
+            }
+            ctx.ok(Map.of("ok", true, "expiresIn", PasswordResetCodes.CODE_MINUTES * 60));
+        });
+
+        router.post("/api/auth/forgot-password", ctx -> {
+            Map<String, Object> body = ctx.json();
+            String email = Authz.str(body.get("email")).trim().toLowerCase();
+            String code = Authz.str(body.get("code")).trim();
+            String next = Authz.str(body.get("newPassword"));
+            String confirm = Authz.str(body.get("confirmPassword"));
+            if (!Security.validEmail(email)) {
+                throw new Web.HttpError(400, "invalid_email", "请输入有效的邮箱地址");
+            }
+            if (!next.equals(confirm)) {
+                throw new Web.HttpError(400, "invalid_password", "两次输入的新密码不一致");
+            }
+            String passwordError = Security.validatePassword(next);
+            if (passwordError != null) throw new Web.HttpError(400, "invalid_password", passwordError);
+
+            Map<String, Object> user = app.db.one("""
+                    SELECT * FROM users
+                    WHERE email = ? COLLATE NOCASE AND status = 'ACTIVE'
+                    LIMIT 1
+                    """, email);
+            if (user == null) {
+                throw new Web.HttpError(400, "invalid_code", "验证码错误或已过期");
+            }
+            String userId = Authz.str(user.get("id"));
+            if (!PasswordResetCodes.verify(app.db, userId, email, code)) {
+                throw new Web.HttpError(400, "invalid_code", "验证码错误或已过期");
+            }
+            String now = Security.isoNow();
+            app.db.update("""
+                    UPDATE users SET password = ?, password_changed_time = ?, must_change_password = 0,
+                      email_verified = 1, update_time = ?, version = version + 1 WHERE id = ?
+                    """, Security.hashPassword(next), now, now, userId);
+            // 密码已变更：让网页会话和所有启动器令牌立即失效。
+            Auth.destroyOtherSessions(app.db, userId, null);
+            app.db.update("DELETE FROM yggdrasil_tokens WHERE user_id = ?", userId);
+            ctx.ok(Map.of("ok", true));
+        });
+
         router.post("/api/auth/change-initial-password/code", ctx -> {
             AuthUser user = Auth.requireUser(ctx);
             if (ctx.session == null) throw Web.forbidden("请使用登录会话修改密码");
@@ -248,6 +332,9 @@ public final class AuthRoutes {
 
         router.patch("/api/account", ctx -> {
             AuthUser user = Auth.requireUser(ctx);
+            if (user.mustChangePassword) {
+                throw new Web.HttpError(428, "password_change_required", "请先重置初始密码后再编辑资料");
+            }
             Map<String, Object> body = ctx.json();
             if (body.containsKey("email")) {
                 throw new Web.HttpError(400, "email_change_required", "修改邮箱请使用邮箱验证流程");
@@ -292,6 +379,9 @@ public final class AuthRoutes {
 
         router.post("/api/account/avatar", ctx -> {
             AuthUser user = Auth.requireUser(ctx);
+            if (user.mustChangePassword) {
+                throw new Web.HttpError(428, "password_change_required", "请先重置初始密码后再编辑资料");
+            }
             String filename = Avatars.save(app.config, ctx.body((int) Avatars.MAX_BYTES));
             app.db.update("""
                     UPDATE users SET avatar_file_id = ?, update_time = ?, version = version + 1

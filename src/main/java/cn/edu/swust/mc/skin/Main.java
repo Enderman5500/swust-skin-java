@@ -46,6 +46,8 @@ public final class Main {
 
         HomeRoutes.register(app);
         AuthRoutes.register(app);
+        LauncherLogin.register(app);
+        Monitor.register(app);
         SkinRoutes.register(app);
         AdminRoutes.register(app);
         ApiKeyRoutes.register(app);

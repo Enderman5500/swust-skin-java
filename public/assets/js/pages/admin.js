@@ -13,6 +13,7 @@ import { renderRoles } from './admin-roles.js';
 import { renderUsers } from './admin-users.js';
 import { renderApiKeys } from './admin-api-keys.js';
 import { renderMinecraftServers } from './admin-minecraft-servers.js';
+import { render as renderMonitor } from './admin-monitor.js';
 import { renderLogs } from './admin-logs.js';
 
 const SIDEBAR_GROUPS_KEY = 'swust.admin.sidebar.groups';
@@ -27,6 +28,7 @@ const SECTIONS = [
   { key: 'plugins', label: '插件管理', icon: 'plugin', permission: 'skin:plugin:view', category: '插件与扩展' },
   { key: 'api-keys', label: 'API 密钥', icon: 'key', permission: 'system:user:view', category: '插件与扩展' },
   { key: 'settings', label: '站点设置', icon: 'settings', permission: 'system:setting:view', category: '系统' },
+  { key: 'monitor', label: '服务器监控', icon: 'cpu', permission: 'system:setting:view', category: '系统' },
   { key: 'logs', label: '系统日志', icon: 'terminal', permission: 'system:setting:view', category: '系统' },
 ];
 
@@ -355,6 +357,7 @@ async function renderAdminSection(main, ctx, active, activeSection, allowed) {
   if (active === 'plugins') return renderPlugins(main, ctx);
   if (active === 'api-keys') return renderApiKeys(main, ctx);
   if (active === 'settings') return renderSettings(main, ctx);
+  if (active === 'monitor') return renderMonitor(main, ctx);
   if (active === 'logs') return renderLogs(main, ctx);
   return renderOverview(main, ctx);
 }

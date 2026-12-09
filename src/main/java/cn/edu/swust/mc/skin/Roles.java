@@ -190,21 +190,106 @@ public final class Roles {
     }
 
     public static List<Map<String, Object>> departments(Database db) {
-        return db.query("SELECT * FROM departments WHERE status = 'ACTIVE' ORDER BY sort_order ASC, id ASC")
-                .stream().map(row -> {
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("id", Authz.str(row.get("id")));
-                    item.put("name", Authz.str(row.get("name")));
-                    item.put("description", Authz.str(row.get("description")));
-                    item.put("parentId", row.get("parent_id") == null ? null : Authz.str(row.get("parent_id")));
-                    item.put("sortOrder", Authz.num(row.get("sort_order")));
-                    item.put("deptType", Authz.str(row.get("dept_type")));
-                    item.put("status", Authz.str(row.get("status")));
-                    item.put("color", row.get("color") == null ? null : Authz.str(row.get("color")));
-                    item.put("createTime", Authz.str(row.get("create_time")));
-                    item.put("updateTime", Authz.str(row.get("update_time")));
-                    return item;
-                }).toList();
+        return db.query("""
+                SELECT * FROM departments
+                WHERE status = 'ACTIVE' AND dept_type <> 'SYSTEM'
+                ORDER BY sort_order ASC, id ASC
+                """).stream().map(Roles::departmentMap).toList();
+    }
+
+    public static Map<String, Object> createDepartment(Database db, Config config, Map<String, Object> payload) {
+        String name = Security.sanitize(Authz.str(payload.get("name")), 64);
+        if (name.isEmpty()) throw Web.badRequest("部门名称不能为空");
+        Map<String, Object> existing = db.one(
+                "SELECT id FROM departments WHERE name = ? COLLATE NOCASE AND status = 'ACTIVE'", name);
+        if (existing != null) throw Web.conflict("部门名称已存在");
+        String description = Security.sanitize(Authz.str(payload.get("description")), 200);
+        String parentId = Authz.str(payload.get("parentId")).trim();
+        if (parentId.isEmpty()) parentId = Authz.ADMIN_DEPT;
+        Map<String, Object> parent = db.one(
+                "SELECT id FROM departments WHERE id = ? AND status = 'ACTIVE'", parentId);
+        if (parent == null) throw Web.badRequest("上级部门不存在或已停用");
+        String color = Authz.normalizeColor(Authz.str(payload.get("color")), name);
+        if (color == null) color = "#64748b";
+        int sortOrder = ((Number) db.one(
+                "SELECT COALESCE(MAX(sort_order), 0) + 10 AS next FROM departments").get("next")).intValue();
+        String now = Security.isoNow();
+        String id = Security.nextId(config.snowflakeDataCenter, config.snowflakeMachine);
+        db.update("""
+                INSERT INTO departments
+                (id, name, description, parent_id, sort_order, dept_type, status, color,
+                 version, create_time, update_time)
+                VALUES (?, ?, ?, ?, ?, 'NORMAL', 'ACTIVE', ?, 0, ?, ?)
+                """, id, name, description.isEmpty() ? null : description, parentId, sortOrder, color, now, now);
+        Map<String, Object> row = db.one("SELECT * FROM departments WHERE id = ?", id);
+        return departmentMap(row);
+    }
+
+    public static void deleteDepartment(Database db, String id) {
+        Map<String, Object> dept = db.one("SELECT * FROM departments WHERE id = ? AND status = 'ACTIVE'", id);
+        if (dept == null) throw Web.notFound("部门不存在");
+        if (!"NORMAL".equals(Authz.str(dept.get("dept_type")))) {
+            throw Web.badRequest("系统部门不可删除");
+        }
+        Number roles = (Number) db.one("SELECT COUNT(*) AS count FROM roles WHERE dept_id = ?", id).get("count");
+        if (roles != null && roles.intValue() > 0) {
+            throw Web.conflict("该部门下仍有角色，无法删除");
+        }
+        Number children = (Number) db.one(
+                "SELECT COUNT(*) AS count FROM departments WHERE parent_id = ? AND status = 'ACTIVE'", id).get("count");
+        if (children != null && children.intValue() > 0) {
+            throw Web.conflict("该部门下仍有子部门，无法删除");
+        }
+        moveDepartmentUsersToRoot(db, id);
+        db.update("UPDATE departments SET status = 'DISABLED', update_time = ?, version = version + 1 WHERE id = ?",
+                Security.isoNow(), id);
+    }
+
+    private static void moveDepartmentUsersToRoot(Database db, String deptId) {
+        List<Map<String, Object>> affected = db.query(
+                "SELECT user_id, is_default FROM user_depts WHERE dept_id = ?", deptId);
+        for (Map<String, Object> row : affected) {
+            String userId = Authz.str(row.get("user_id"));
+            boolean wasDefault = Authz.num(row.get("is_default")) != 0;
+            db.update("DELETE FROM user_depts WHERE user_id = ? AND dept_id = ?", userId, deptId);
+            Map<String, Object> root = db.one(
+                    "SELECT is_default FROM user_depts WHERE user_id = ? AND dept_id = ?",
+                    userId, Authz.ROOT_DEPT);
+            Number defaults = (Number) db.one(
+                    "SELECT COUNT(*) AS count FROM user_depts WHERE user_id = ? AND is_default = 1",
+                    userId).get("count");
+            boolean needsDefault = wasDefault || defaults == null || defaults.intValue() == 0;
+            if (root == null) {
+                if (needsDefault) {
+                    db.update("UPDATE user_depts SET is_default = 0 WHERE user_id = ?", userId);
+                }
+                db.update("""
+                        INSERT INTO user_depts (user_id, dept_id, is_default)
+                        VALUES (?, ?, ?)
+                        """, userId, Authz.ROOT_DEPT, needsDefault ? 1 : 0);
+            } else if (needsDefault && Authz.num(root.get("is_default")) == 0) {
+                db.update("UPDATE user_depts SET is_default = 0 WHERE user_id = ?", userId);
+                db.update("""
+                        UPDATE user_depts SET is_default = 1
+                        WHERE user_id = ? AND dept_id = ?
+                        """, userId, Authz.ROOT_DEPT);
+            }
+        }
+    }
+
+    private static Map<String, Object> departmentMap(Map<String, Object> row) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("id", Authz.str(row.get("id")));
+        item.put("name", Authz.str(row.get("name")));
+        item.put("description", Authz.str(row.get("description")));
+        item.put("parentId", row.get("parent_id") == null ? null : Authz.str(row.get("parent_id")));
+        item.put("sortOrder", Authz.num(row.get("sort_order")));
+        item.put("deptType", Authz.str(row.get("dept_type")));
+        item.put("status", Authz.str(row.get("status")));
+        item.put("color", row.get("color") == null ? null : Authz.str(row.get("color")));
+        item.put("createTime", Authz.str(row.get("create_time")));
+        item.put("updateTime", Authz.str(row.get("update_time")));
+        return item;
     }
 
     private static Object emptyToNull(Object value) {
