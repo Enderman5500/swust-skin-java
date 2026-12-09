@@ -168,7 +168,7 @@ export async function render(root, ctx) {
         return `<div class="monitor-core">
           <span class="monitor-core-label">核心 ${index}</span>
           <span class="monitor-core-bar"><span class="${tone}" style="width:${usage}%"></span></span>
-          <span class="monitor-core-value">${usage.toFixed(0)}%</span>
+          <span class="monitor-core-value">${usage.toFixed(1)}%</span>
         </div>`;
       })
       .join('');
