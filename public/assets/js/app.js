@@ -564,9 +564,11 @@ async function handleRoute() {
   const reducedMotion = prefersReducedMotion();
   const sequence = ++routeSequence;
   const progress = beginRouteProgress();
-  // Each route renders into its own host. A slow, stale route can finish
-  // without ever touching the page that is currently visible.
-  const reuseAdminShell = false;
+  // 管理后台内部切页时复用已有外壳，只替换内容区，避免左侧栏整块重建闪烁。
+  const existingAdminHost = routeRequiresAdmin(path)
+    ? mainEl.querySelector(':scope > .route-page:not(.route-page-staged) > .yd-admin')?.parentElement || null
+    : null;
+  const reuseAdminShell = Boolean(existingAdminHost);
 
   let leavingAnimation = null;
   if (!reuseAdminShell) {
@@ -606,9 +608,14 @@ async function handleRoute() {
   if (mainEl.contains(document.activeElement)) document.activeElement.blur();
   mainEl.querySelectorAll(':scope > .route-page-staged').forEach((node) => node.remove());
   mainEl.classList.remove('page-enter');
-  const pageHost = document.createElement('div');
-  pageHost.className = 'route-page route-page-staged';
-  mainEl.append(pageHost);
+  let pageHost;
+  if (reuseAdminShell) {
+    pageHost = existingAdminHost;
+  } else {
+    pageHost = document.createElement('div');
+    pageHost.className = 'route-page route-page-staged';
+    mainEl.append(pageHost);
+  }
 
   let render = null;
   if (path === '/') render = renderHome;
@@ -630,7 +637,7 @@ async function handleRoute() {
   document.body.classList.toggle('is-admin', routeRequiresAdmin(path));
 
   if (!render) {
-    pageHost.remove();
+    if (!reuseAdminShell) pageHost.remove();
     mainEl.innerHTML = `
       <section class="notfound">
         <span class="notfound-code">404</span>
@@ -652,11 +659,11 @@ async function handleRoute() {
   } catch (error) {
     console.error(error);
     if (sequence !== routeSequence) {
-      pageHost.remove();
+      if (!reuseAdminShell) pageHost.remove();
       return;
     }
     if (error.status === 401) {
-      pageHost.remove();
+      if (!reuseAdminShell) pageHost.remove();
       leavingAnimation?.cancel();
       if (routeAnimation === leavingAnimation) routeAnimation = null;
       await refreshAuth();
@@ -678,12 +685,14 @@ async function handleRoute() {
 
   if (sequence !== routeSequence) {
     if (typeof cleanup === 'function') cleanup();
-    pageHost.remove();
+    if (!reuseAdminShell) pageHost.remove();
     return;
   }
   if (typeof cleanup === 'function') currentCleanup = cleanup;
-  pageHost.classList.remove('route-page-staged');
-  mainEl.replaceChildren(pageHost);
+  if (!reuseAdminShell) {
+    pageHost.classList.remove('route-page-staged');
+    mainEl.replaceChildren(pageHost);
+  }
 
   if (lastPath !== path) {
     window.scrollTo({ top: 0, behavior: 'instant' });
