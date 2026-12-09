@@ -256,8 +256,15 @@ final class ProcessManager {
     }
 
     synchronized void shutdownAll() {
-        for (Runtime runtime : runtimes.values()) {
-            if (!runtime.isAlive()) continue;
+        // Docker 实例不随皮肤站停止：容器由 Docker daemon 托管，站点重启后 adoptExisting() 会重新接管。
+        // 仅对宿主机进程模式执行优雅 stop，因为子进程会随 systemd 服务一起结束。
+        List<Runtime> hostRuntimes = runtimes.values().stream()
+                .filter(runtime -> runtime.containerName == null && runtime.isAlive())
+                .toList();
+        long keptContainers = runtimes.values().stream()
+                .filter(runtime -> runtime.containerName != null && runtime.isAlive())
+                .count();
+        for (Runtime runtime : hostRuntimes) {
             try {
                 runtime.command("stop");
             } catch (Exception ignored) {
@@ -265,16 +272,22 @@ final class ProcessManager {
         }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
         while (System.nanoTime() < deadline) {
-            if (runtimes.values().stream().noneMatch(Runtime::isAlive)) return;
+            if (hostRuntimes.stream().noneMatch(Runtime::isAlive)) break;
             try {
                 Thread.sleep(200);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                break;
             }
         }
-        for (Runtime runtime : runtimes.values()) {
+        for (Runtime runtime : hostRuntimes) {
             if (runtime.isAlive()) runtime.kill();
+        }
+        for (Runtime runtime : runtimes.values()) {
+            if (runtime.containerName != null) runtime.detach();
+        }
+        if (keptContainers > 0) {
+            context.info("站点停止：保留 " + keptContainers + " 个运行中的 Docker 实例，重启后自动接管");
         }
     }
 
@@ -315,6 +328,8 @@ final class ProcessManager {
         command.add("run");
         command.add("--rm");
         command.add("-i");
+        // 站点服务被 systemd 停止时不要把它收到的 SIGTERM 转发给 Minecraft 容器。
+        command.add("--sig-proxy=false");
         command.add("--name");
         command.add(name);
         command.add("--hostname");
@@ -423,7 +438,7 @@ final class ProcessManager {
             } catch (Exception ignored) {
             }
         }
-        Process attach = new ProcessBuilder(dockerBinary(), "attach", "--sig-proxy=false", name)
+        Process attach = new ProcessBuilder(dockerBinary(), "attach", "--sig-proxy=false", "-i", name)
                 .redirectErrorStream(true)
                 .start();
         Runtime runtime = new Runtime(instance, attach, name, true, startedAt);
@@ -869,6 +884,20 @@ final class ProcessManager {
                 stdin.flush();
             } catch (IOException e) {
                 throw new IllegalStateException("写入服务器控制台失败：" + e.getMessage());
+            }
+        }
+
+        /** 只断开面板与容器的连接，不停止容器本身；供站点重启/插件重载使用。 */
+        void detach() {
+            if (containerName == null) return;
+            Process client = process;
+            if (client == null) return;
+            client.destroy();
+            try {
+                if (!client.waitFor(2, TimeUnit.SECONDS)) client.destroyForcibly();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                client.destroyForcibly();
             }
         }
 
