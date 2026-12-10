@@ -143,7 +143,7 @@ public final class LauncherUpdatePlugin implements SkinPlugin {
     private Object publish(PluginRequest request) throws Exception {
         Map<String, Object> body = request.json();
         String version = text(body.get("version"));
-        String channel = channel(text(body.get("channel")));
+        String channel = releaseChannel(text(body.get("channel")));
         String notes = text(body.get("notes"));
         String minVersion = text(body.get("minVersion"));
         boolean mandatory = Authz.bool(body.get("mandatory"));
@@ -212,7 +212,7 @@ public final class LauncherUpdatePlugin implements SkinPlugin {
     private Object rollback(PluginRequest request) throws Exception {
         Map<String, Object> body = request.json();
         String version = text(body.get("version"));
-        String channel = channel(text(body.get("channel")));
+        String channel = releaseChannel(text(body.get("channel")));
         if (!VERSION.matcher(version).matches()) throw Web.badRequest("版本号格式不正确");
         Path release = releasesDir().resolve(version).resolve("release.json");
         if (!Files.isRegularFile(release)) throw Web.notFound("版本不存在");
@@ -337,6 +337,12 @@ public final class LauncherUpdatePlugin implements SkinPlugin {
     private String channel(String value) {
         String channel = text(value).toLowerCase(Locale.ROOT);
         return CHANNELS.contains(channel) ? channel : CHANNEL_STABLE;
+    }
+
+    /** 发布/回滚默认走测试版；测试通过后再手动设为稳定版。 */
+    private String releaseChannel(String value) {
+        String channel = text(value).toLowerCase(Locale.ROOT);
+        return CHANNELS.contains(channel) ? channel : CHANNEL_BETA;
     }
 
     private List<String> channels() {
