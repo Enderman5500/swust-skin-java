@@ -1,4 +1,4 @@
-import { API, esc, formatBytes, formatDateTime, setLoading } from './util.mjs';
+import { API, copy, esc, formatBytes, formatDateTime, formatDuration, setLoading } from './util.mjs';
 import { openSftpToken } from './sftp.mjs';
 import { getCsrf } from '/assets/js/api.js';
 
@@ -13,6 +13,9 @@ export async function openFileManager(ctx, instance, onChange, container = null)
   let data = null;
   let selected = new Set();
   let uploading = false;
+  let sftpToken = null;
+  let sftpExpiresAt = 0;
+  let sftpTicker = null;
 
   const modal = container ? null : ctx.ui.openModal({
     title: `文件管理 · ${instance.name}`,
@@ -97,8 +100,11 @@ export async function openFileManager(ctx, instance, onChange, container = null)
         <span>${entries.length} 项 · 网页下载上限 512 MB</span>
         <span>目录：${esc(data?.path || '/')}</span>
       </div>
+      <div class="mcp-sftp-inline-slot" data-sftp-inline hidden></div>
     `;
     bind();
+    renderSftpInline();
+    if (sftpToken) startSftpTicker();
   }
 
   function rowHtml(item) {
@@ -189,8 +195,7 @@ export async function openFileManager(ctx, instance, onChange, container = null)
         const item = (data?.entries || []).find((entry) => entry.path === button.dataset.fileOpen);
         if (!item) return;
         if (item.type === 'dir') load(item.path);
-        else if (item.editable) editFile(item);
-        else download(item);
+        else editFile(item);
       });
     });
     content.querySelectorAll('[data-check]').forEach((input) => {
@@ -222,7 +227,7 @@ export async function openFileManager(ctx, instance, onChange, container = null)
     content.querySelectorAll('[data-delete]').forEach((button) => {
       button.addEventListener('click', () => remove([button.dataset.delete]));
     });
-    content.querySelector('[data-sftp]')?.addEventListener('click', () => openSftpToken(ctx, instance));
+    content.querySelector('[data-sftp]')?.addEventListener('click', requestSftpToken);
     content.querySelector('[data-new-folder]')?.addEventListener('click', newFolder);
     content.querySelector('[data-upload]')?.addEventListener('click', () => {
       if (uploading) return;
@@ -244,7 +249,7 @@ export async function openFileManager(ctx, instance, onChange, container = null)
 
   function download(item) {
     if (item.large) {
-      openSftpToken(ctx, instance);
+      requestSftpToken();
       return;
     }
     const query = new URLSearchParams({ instance: instance.id, path: item.path });
@@ -341,8 +346,108 @@ export async function openFileManager(ctx, instance, onChange, container = null)
         ],
       });
     } catch (error) {
-      ctx.toast(error.message, 'error');
+      ctx.toast(`无法以文本打开：${error.message}`, 'error', 6000);
     }
+  }
+
+  function requestSftpToken() {
+    openSftpToken(ctx, instance, (token) => {
+      sftpToken = token;
+      sftpExpiresAt = Date.parse(token.expiresAt);
+      if (!Number.isFinite(sftpExpiresAt)) {
+        sftpExpiresAt = Date.now() + Number(token.minutes || 30) * 60000;
+      }
+      renderSftpInline();
+      startSftpTicker();
+      ctx.toast('SFTP 令牌已生成，凭证显示在文件列表下方', 'success', 5000);
+    });
+  }
+
+  function stopSftpTicker() {
+    if (sftpTicker) {
+      clearInterval(sftpTicker);
+      sftpTicker = null;
+    }
+  }
+
+  function startSftpTicker() {
+    stopSftpTicker();
+    if (!sftpToken) return;
+    const tick = () => {
+      const host = content.querySelector('[data-sftp-inline]');
+      if (!host || host.hidden) {
+        stopSftpTicker();
+        return;
+      }
+      const left = sftpExpiresAt - Date.now();
+      const countdown = host.querySelector('[data-sftp-countdown]');
+      if (countdown) countdown.textContent = formatDuration(Math.max(0, left));
+      const bar = host.querySelector('[data-sftp-progress]');
+      if (bar) {
+        const total = Math.max(1, Number(sftpToken.minutes || 30) * 60000);
+        bar.style.width = `${Math.max(0, Math.min(100, (left / total) * 100))}%`;
+      }
+      if (left <= 0) {
+        stopSftpTicker();
+        sftpToken = null;
+        renderSftpInline(true);
+      }
+    };
+    tick();
+    sftpTicker = setInterval(tick, 1000);
+  }
+
+  function renderSftpInline(expired = false) {
+    const host = content.querySelector('[data-sftp-inline]');
+    if (!host) return;
+    if (expired) {
+      host.hidden = false;
+      host.innerHTML = `
+        <div class="mcp-sftp-inline is-expired">
+          <div class="mcp-sftp-inline-head">
+            <div><span class="mcp-sftp-inline-badge">${ctx.icon('sftp')}</span><strong>临时 SFTP 令牌已到期</strong><small>需要继续传输时请重新生成。</small></div>
+            <button class="btn btn-ghost btn-sm" data-sftp-again>${ctx.icon('refresh')}重新生成</button>
+          </div>
+        </div>`;
+      host.querySelector('[data-sftp-again]')?.addEventListener('click', requestSftpToken);
+      return;
+    }
+    if (!sftpToken) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    const token = sftpToken;
+    host.hidden = false;
+    host.innerHTML = `
+      <div class="mcp-sftp-inline">
+        <div class="mcp-sftp-inline-head">
+          <div>
+            <span class="mcp-sftp-inline-badge">${ctx.icon('sftp')}</span>
+            <strong>临时 SFTP 已开通</strong>
+            <small>凭证常驻显示，到期后自动失效。</small>
+          </div>
+          <div class="mcp-sftp-inline-count">
+            <span>剩余</span>
+            <b data-sftp-countdown>--</b>
+            <small>${esc(formatDateTime(token.expiresAt))} 到期</small>
+          </div>
+        </div>
+        <div class="mcp-sftp-inline-progress"><i data-sftp-progress></i></div>
+        <dl class="mcp-sftp-inline-grid">
+          <div><dt>服务器</dt><dd><code>${esc(token.host)}</code></dd></div>
+          <div><dt>端口</dt><dd><code>${esc(token.port)}</code></dd></div>
+          <div><dt>用户名</dt><dd><code>${esc(token.username)}</code></dd></div>
+          <div><dt>密码</dt><dd><code class="mcp-token-password">${esc(token.password)}</code></dd></div>
+        </dl>
+        <div class="mcp-sftp-inline-actions">
+          <button class="btn btn-ghost btn-sm" data-copy-sftp-password>${ctx.icon('copy')}复制密码</button>
+          <button class="btn btn-ghost btn-sm" data-copy-sftp-command>${ctx.icon('copy')}复制连接命令</button>
+          <span>实例目录：${esc(token.instance)}</span>
+        </div>
+      </div>`;
+    host.querySelector('[data-copy-sftp-password]')?.addEventListener('click', () => copy(ctx, token.password, '密码已复制'));
+    host.querySelector('[data-copy-sftp-command]')?.addEventListener('click', () => copy(ctx, token.command, 'SFTP 命令已复制'));
   }
 
   function moveSelected() {
@@ -600,6 +705,7 @@ export async function openFileManager(ctx, instance, onChange, container = null)
 
   await load('');
   return () => {
+    stopSftpTicker();
     if (modal) modal.close?.();
     else content.remove();
   };

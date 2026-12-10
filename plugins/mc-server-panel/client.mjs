@@ -9,6 +9,79 @@ const CONSOLE_INTERVAL = 1500;
 const HOME_INTERVAL = 5000;
 const LOG_LIMIT = 2200;
 
+const MC_COMMANDS = [
+  'advancement', 'attribute', 'ban', 'ban-ip', 'banlist', 'bossbar', 'clear', 'clone',
+  'data', 'datapack', 'debug', 'defaultgamemode', 'deop', 'difficulty', 'effect', 'enchant',
+  'execute', 'experience', 'fill', 'fillbiome', 'forceload', 'function', 'gamemode', 'gamerule',
+  'give', 'help', 'item', 'jfr', 'kick', 'kill', 'list', 'locate', 'loot', 'me', 'msg', 'op',
+  'pardon', 'pardon-ip', 'particle', 'perf', 'place', 'playsound', 'profile', 'publish', 'raid',
+  'random', 'recipe', 'reload', 'ride', 'save-all', 'save-off', 'save-on', 'say', 'schedule',
+  'scoreboard', 'seed', 'setblock', 'setidletimeout', 'setworldspawn', 'spawnpoint', 'spectate',
+  'spreadplayers', 'stop', 'stopsound', 'summon', 'tag', 'team', 'teammsg', 'teleport', 'tell',
+  'tellraw', 'tick', 'time', 'title', 'tm', 'tp', 'transfer', 'trigger', 'warden', 'weather',
+  'whitelist', 'worldborder', 'xp',
+];
+
+const MC_ARGUMENTS = {
+  gamemode: ['survival', 'creative', 'adventure', 'spectator'],
+  defaultgamemode: ['survival', 'creative', 'adventure', 'spectator'],
+  difficulty: ['peaceful', 'easy', 'normal', 'hard'],
+  weather: ['clear', 'rain', 'thunder'],
+  time: ['set', 'add', 'query'],
+  'time set': ['day', 'noon', 'night', 'midnight'],
+  'time add': ['day', 'noon', 'night', 'midnight'],
+  whitelist: ['add', 'remove', 'list', 'on', 'off', 'reload'],
+  banlist: ['ips', 'players'],
+  'save-all': ['flush'],
+  datapack: ['enable', 'disable', 'list'],
+  worldborder: ['add', 'center', 'damage', 'get', 'set', 'warning'],
+  tag: ['add', 'list', 'remove'],
+  team: ['add', 'empty', 'join', 'leave', 'list', 'modify', 'remove'],
+  effect: ['give', 'clear'],
+  advancement: ['grant', 'revoke'],
+  bossbar: ['add', 'get', 'list', 'remove', 'set'],
+  locate: ['biome', 'poi', 'structure'],
+  loot: ['give', 'insert', 'spawn', 'replace'],
+  scoreboard: ['objectives', 'players'],
+  execute: ['as', 'at', 'anchored', 'align', 'facing', 'if', 'in', 'on', 'positioned', 'rotated', 'run', 'store', 'summon', 'unless'],
+  function: ['with'],
+  item: ['modify', 'replace'],
+  place: ['feature', 'jigsaw', 'structure', 'template'],
+  random: ['reset', 'value'],
+  ride: ['dismount', 'mount'],
+  schedule: ['clear', 'function'],
+  tick: ['freeze', 'rate', 'step', 'unfreeze'],
+  title: ['actionbar', 'clear', 'reset', 'subtitle', 'title', 'times'],
+};
+
+const MC_PLAYER_ARGS = {
+  tp: [0, 1],
+  teleport: [0, 1],
+  kick: [0],
+  op: [0],
+  deop: [0],
+  ban: [0],
+  pardon: [0],
+  msg: [0],
+  tell: [0],
+  give: [0],
+  clear: [0],
+  effect: [1],
+  enchant: [0],
+  xp: [0],
+  experience: [0],
+  gamemode: [1],
+  defaultgamemode: [1],
+  spawnpoint: [1],
+  title: [1],
+  playsound: [1],
+  stopsound: [1],
+  tag: [0],
+  team: [1],
+  ride: [0],
+  spectate: [0],
+};
+
 export async function mount(root, ctx) {
   ensureStyles(ctx);
   let disposed = false;
@@ -24,6 +97,10 @@ export async function mount(root, ctx) {
   let logLines = [];
   let generation = 0;
   let subpageCleanup = null;
+  const commandHistory = new Map();
+  let historyIndex = -1;
+  let historyDraft = '';
+  let completionState = null;
 
   root.innerHTML = `<section class="mcp-page">${ctx.ui.loadingBlock('正在读取服务器实例…')}</section>`;
 
@@ -152,6 +229,9 @@ export async function mount(root, ctx) {
       mode = 'detail';
       consoleAfter = 0;
       logLines = [];
+      historyIndex = -1;
+      historyDraft = '';
+      completionState = null;
       renderDetail();
       startConsole();
     } catch (error) {
@@ -219,6 +299,7 @@ export async function mount(root, ctx) {
             <div class="mcp-terminal" data-console>
               <div class="mcp-console-empty">正在连接服务器控制台…</div>
             </div>
+            <div class="mcp-command-suggest" data-command-suggest hidden></div>
             <form class="mcp-command-form" data-command-form>
               <span>&gt;</span>
               <input data-command-input autocomplete="off" spellcheck="false" placeholder="输入服务器指令，例如 list、say 你好、save-all" />
@@ -782,11 +863,188 @@ export async function mount(root, ctx) {
     setTimeout(() => form.querySelector('input[name="name"]')?.focus(), 40);
   }
 
+  function commandHistoryList() {
+    const key = detailId || 'default';
+    let list = commandHistory.get(key);
+    if (!list) {
+      list = [];
+      commandHistory.set(key, list);
+    }
+    return list;
+  }
+
+  function hideCommandSuggestions() {
+    const box = root.querySelector('[data-command-suggest]');
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = '';
+    }
+    completionState = null;
+  }
+
+  function computeCommandCompletion(value, cursor) {
+    const before = value.slice(0, cursor);
+    const start = before.lastIndexOf(' ') + 1;
+    let token = before.slice(start);
+    const after = value.slice(cursor);
+    const preceding = value.slice(0, start).trim();
+    const parts = preceding ? preceding.split(/\s+/) : [];
+    let slash = '';
+    if (!parts.length && token.startsWith('/')) {
+      slash = '/';
+      token = token.slice(1);
+    }
+    if (!parts.length) {
+      const prefix = token.toLowerCase();
+      if (!prefix && !slash) return null;
+      const matches = MC_COMMANDS.filter((command) => command.startsWith(prefix));
+      if (!matches.length) return null;
+      return {
+        start: start + slash.length,
+        end: cursor,
+        before: value.slice(0, start + slash.length),
+        after,
+        matches,
+        isCommand: true,
+      };
+    }
+    const command = parts[0].replace(/^\//, '');
+    const argIndex = parts.length - 1;
+    const pathKey = [command, ...parts.slice(1)].join(' ');
+    let values = MC_ARGUMENTS[pathKey]
+      || (argIndex === 0 ? MC_ARGUMENTS[command] : null)
+      || [];
+    if (MC_PLAYER_ARGS[command]?.includes(argIndex)) {
+      values = values.concat(detail?.runtime?.players || [], ['@a', '@p', '@r', '@s']);
+    }
+    const prefix = token.toLowerCase();
+    const matches = [...new Set(values)].filter((entry) => !prefix || String(entry).toLowerCase().startsWith(prefix));
+    if (!matches.length) return null;
+    return {
+      start,
+      end: cursor,
+      before: value.slice(0, start),
+      after,
+      matches,
+      isCommand: false,
+    };
+  }
+
+  function applyCommandCompletion(input, state, index) {
+    if (!state || !state.matches.length) return;
+    const match = state.matches[index];
+    const next = state.before + match + ' ' + state.after.replace(/^\s+/, '');
+    input.value = next;
+    const caret = state.before.length + match.length + 1;
+    input.setSelectionRange(caret, caret);
+    state.appliedValue = next;
+    state.index = index;
+    completionState = state.matches.length > 1 ? state : null;
+    renderCommandSuggestions(state, index);
+    input.focus();
+  }
+
+  function renderCommandSuggestions(state, activeIndex = -1) {
+    const box = root.querySelector('[data-command-suggest]');
+    if (!box) return;
+    if (!state || !state.matches.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    const shown = state.matches.slice(0, 12);
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="mcp-command-suggest-head"><span>Tab 补全</span><small>${state.matches.length} 个匹配</small></div>
+      <div class="mcp-command-suggest-list">
+        ${shown.map((match, index) => `
+          <button type="button" class="mcp-command-suggest-item ${index === activeIndex ? 'is-active' : ''}" data-command-complete="${esc(match)}">${esc(match)}</button>
+        `).join('')}
+        ${state.matches.length > shown.length ? `<span class="mcp-command-suggest-more">还有 ${state.matches.length - shown.length} 个…</span>` : ''}
+      </div>`;
+  }
+
+  function onCommandInput(event) {
+    const input = event.target.closest('[data-command-input]');
+    if (!input) return;
+    historyIndex = -1;
+    historyDraft = input.value;
+    const state = computeCommandCompletion(input.value, input.selectionStart);
+    completionState = state;
+    renderCommandSuggestions(state, state ? 0 : -1);
+  }
+
+  function onCommandKeydown(event) {
+    const input = event.target.closest('[data-command-input]');
+    if (!input) return;
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const list = commandHistoryList();
+      if (!list.length) return;
+      event.preventDefault();
+      if (event.key === 'ArrowUp') {
+        if (historyIndex === -1) {
+          historyDraft = input.value;
+          historyIndex = list.length - 1;
+        } else {
+          historyIndex = Math.max(0, historyIndex - 1);
+        }
+        input.value = list[historyIndex];
+      } else {
+        if (historyIndex === -1) return;
+        if (historyIndex < list.length - 1) {
+          historyIndex += 1;
+          input.value = list[historyIndex];
+        } else {
+          historyIndex = -1;
+          input.value = historyDraft;
+        }
+      }
+      const caret = input.value.length;
+      input.setSelectionRange(caret, caret);
+      hideCommandSuggestions();
+      return;
+    }
+    if (event.key === 'Tab') {
+      let state = completionState;
+      if (state && state.appliedValue === input.value) {
+        event.preventDefault();
+        applyCommandCompletion(input, state, (state.index + 1) % state.matches.length);
+        return;
+      }
+      state = computeCommandCompletion(input.value, input.selectionStart);
+      if (!state || !state.matches.length) return;
+      event.preventDefault();
+      applyCommandCompletion(input, state, 0);
+      return;
+    }
+    if (event.key === 'Escape') hideCommandSuggestions();
+  }
+
+  function onCommandPick(event) {
+    const button = event.target.closest('[data-command-complete]');
+    if (!button) return;
+    const input = root.querySelector('[data-command-input]');
+    if (!input) return;
+    let state = completionState || computeCommandCompletion(input.value, input.selectionStart);
+    if (!state) return;
+    const index = state.matches.indexOf(button.dataset.commandComplete);
+    if (index < 0) return;
+    event.preventDefault();
+    applyCommandCompletion(input, state, index);
+    hideCommandSuggestions();
+  }
+
   async function sendCommand(input) {
     const value = input?.value.trim();
     if (!value || !detailId) return;
     try {
       await ctx.api.post(`${API}/admin/console`, { instance: detailId, command: value });
+      const list = commandHistoryList();
+      if (list[list.length - 1] !== value) list.push(value);
+      if (list.length > 200) list.shift();
+      historyIndex = -1;
+      historyDraft = '';
+      hideCommandSuggestions();
       input.value = '';
       input.focus();
     } catch (error) {
@@ -874,6 +1132,9 @@ export async function mount(root, ctx) {
 
   root.addEventListener('click', onRootClick);
   root.addEventListener('submit', onRootSubmit);
+  root.addEventListener('keydown', onCommandKeydown);
+  root.addEventListener('input', onCommandInput);
+  root.addEventListener('mousedown', onCommandPick);
   await loadHome();
   homeTimer = setInterval(() => {
     if (mode === 'home' && !document.hidden) loadHome({ silent: true });
