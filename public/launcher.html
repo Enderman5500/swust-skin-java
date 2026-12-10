@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>星启 STMCL 下载 · 西南科技大学 Minecraft 星空社</title>
+  <style>
+    :root { --ink:#0d1926; --navy:#2c4c66; --muted:#66788a; --line:rgba(19,43,64,.12); --gold:#e8c97a; --paper:#f4f6f9; --white:#fff; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; background:radial-gradient(circle at 15% 0%, rgba(156,195,230,.28), transparent 34%), var(--paper); color:var(--ink); font-family:"Noto Sans SC","Microsoft YaHei",sans-serif; }
+    header { display:flex; align-items:center; justify-content:space-between; max-width:960px; margin:0 auto; padding:28px 22px; }
+    header a { color:var(--navy); text-decoration:none; }
+    header strong { font-family:"Noto Serif SC","Songti SC",serif; font-size:20px; }
+    main { max-width:960px; margin:0 auto; padding:16px 22px 80px; }
+    .hero { padding:clamp(28px,6vw,64px); border:1px solid var(--line); border-radius:28px; background:rgba(255,255,255,.82); box-shadow:0 24px 70px rgba(15,32,48,.1); }
+    .eyebrow { margin:0 0 12px; color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.16em; }
+    h1 { margin:0 0 12px; font-family:"Noto Serif SC","Songti SC",serif; font-size:clamp(32px,6vw,54px); line-height:1.15; }
+    .lead { max-width:640px; margin:0 0 24px; color:var(--muted); line-height:1.9; }
+    .meta { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:22px; }
+    .badge { display:inline-flex; padding:4px 10px; border-radius:999px; background:rgba(44,76,102,.08); color:var(--navy); font-size:11px; font-weight:700; }
+    .actions { display:flex; flex-wrap:wrap; gap:10px; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:12px 18px; border-radius:12px; color:var(--white); background:var(--navy); text-decoration:none; font-size:13px; font-weight:650; }
+    .btn.secondary { color:var(--navy); background:transparent; border:1px solid var(--line); }
+    .notes { margin-top:26px; padding-top:20px; border-top:1px solid var(--line); white-space:pre-wrap; color:var(--muted); font-size:13px; line-height:1.85; }
+    .empty { color:var(--muted); }
+    .error { color:#b44b4b; }
+    footer { max-width:960px; margin:0 auto; padding:0 22px 40px; color:var(--muted); font-size:11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/"><strong>星空社 · 星启 STMCL</strong></a>
+    <a href="/">返回皮肤站</a>
+  </header>
+  <main>
+    <section class="hero">
+      <p class="eyebrow">STMCL LAUNCHER</p>
+      <h1>星启启动器下载</h1>
+      <p class="lead">推荐使用安装包。安装版会保留现有账号、实例和配置；便携包解压即用。启动器更新已迁移到皮肤站，不再检查 GitHub。</p>
+      <div id="meta" class="meta"><span class="badge">读取版本中…</span></div>
+      <div id="actions" class="actions"></div>
+      <div id="notes" class="notes"></div>
+    </section>
+    <footer>© 西南科技大学 Minecraft 星空社 · 仅从本站下载启动器，避免使用来源不明的安装包。</footer>
+  </main>
+  <script src="/assets/js/launcher-download.js" defer></script>
+</body>
+</html>

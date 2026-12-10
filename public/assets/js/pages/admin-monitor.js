@@ -68,16 +68,20 @@ export async function render(root, ctx) {
       <div class="monitor-error" data-error hidden></div>
 
       <div class="monitor-grid">
-        <article class="monitor-card">
+        <article class="monitor-card is-expandable" data-cpu-card tabindex="0" role="button" aria-expanded="false">
           <div class="monitor-card-head">
             <span class="monitor-icon">${icon('cpu')}</span>
             <div class="monitor-card-title"><h3>CPU</h3><small data-cpu-cores>-- 核</small></div>
+            <span class="monitor-expand-hint">每核心</span>
             <strong class="monitor-value" data-cpu>--</strong>
           </div>
           <div class="monitor-spark" data-cpu-spark></div>
           <div class="monitor-meta">
             <span>负载 <b data-load>--</b></span>
             <span class="ellipsis" data-cpu-model title=""></span>
+          </div>
+          <div class="monitor-core-panel" data-core-panel hidden>
+            <div class="monitor-core-grid" data-cores></div>
           </div>
         </article>
 
@@ -136,6 +140,39 @@ export async function render(root, ctx) {
   let timer = null;
   let stopped = false;
   let loading = false;
+  let coresOpen = false;
+
+  function setCoresOpen(open) {
+    coresOpen = open;
+    const card = el('[data-cpu-card]');
+    const panel = el('[data-core-panel]');
+    if (card) {
+      card.classList.toggle('is-open', open);
+      card.setAttribute('aria-expanded', String(open));
+    }
+    if (panel) panel.hidden = !open;
+  }
+
+  function updateCores(list) {
+    const box = el('[data-cores]');
+    if (!box) return;
+    const values = Array.isArray(list) ? list : [];
+    if (!values.length) {
+      box.innerHTML = '<div class="monitor-empty">当前运行环境不支持每核心采样（Linux 下读取 /proc/stat）。</div>';
+      return;
+    }
+    box.innerHTML = values
+      .map((value, index) => {
+        const usage = percent(value);
+        const tone = usage >= 90 ? 'danger' : usage >= 70 ? 'warn' : '';
+        return `<div class="monitor-core">
+          <span class="monitor-core-label">核心 ${index}</span>
+          <span class="monitor-core-bar"><span class="${tone}" style="width:${usage}%"></span></span>
+          <span class="monitor-core-value">${usage.toFixed(1)}%</span>
+        </div>`;
+      })
+      .join('');
+  }
 
   function setText(selector, value) {
     const node = el(selector);
@@ -232,6 +269,7 @@ export async function render(root, ctx) {
         cpuModel.title = cpu.model || '';
       }
       el('[data-cpu-spark]').innerHTML = sparkline(historyCpu, '#2c4c66');
+      updateCores(cpu.perCore);
 
       setText('[data-mem]', `${memUsage.toFixed(1)}%`);
       setText('[data-mem-total]', `共 ${formatBytes(memory.total)}`);
@@ -267,6 +305,13 @@ export async function render(root, ctx) {
   }
 
   root.querySelector('[data-refresh]')?.addEventListener('click', () => tick());
+  const cpuCard = root.querySelector('[data-cpu-card]');
+  cpuCard?.addEventListener('click', () => setCoresOpen(!coresOpen));
+  cpuCard?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    setCoresOpen(!coresOpen);
+  });
   await tick();
   if (!stopped) timer = setInterval(() => {
     if (!document.hidden) tick();

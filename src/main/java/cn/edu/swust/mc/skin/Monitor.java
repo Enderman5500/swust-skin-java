@@ -2,7 +2,9 @@ package cn.edu.swust.mc.skin;
 
 import com.sun.management.OperatingSystemMXBean;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +20,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 import java.util.Set;
 
 /**
@@ -29,6 +33,7 @@ import java.util.Set;
 public final class Monitor {
     private static final Object LOCK = new Object();
     private static long[] lastCpuTimes;
+    private static long[][] lastCoreTimes;
     private static long lastCpuAt;
 
     private Monitor() {
@@ -58,15 +63,17 @@ public final class Monitor {
     private static Map<String, Object> cpu() {
         long total = -1;
         long idle = -1;
-        String stat = firstLine("/proc/stat");
-        if (stat != null && stat.startsWith("cpu ")) {
-            String[] parts = stat.trim().split("\\s+");
-            if (parts.length >= 8) {
-                total = 0;
-                for (int i = 1; i <= 8 && i < parts.length; i++) {
-                    total += parseLong(parts[i]);
+        List<long[]> coreTimes = new ArrayList<>();
+        for (String line : readLines("/proc/stat")) {
+            if (line.startsWith("cpu ")) {
+                long[] times = cpuTimes(line);
+                if (times != null) {
+                    total = times[0];
+                    idle = times[1];
                 }
-                idle = parseLong(parts[4]) + parseLong(parts[5]);
+            } else if (line.matches("^cpu\\d+\\s.*")) {
+                long[] times = cpuTimes(line);
+                if (times != null) coreTimes.add(times);
             }
         }
 
@@ -92,15 +99,87 @@ public final class Monitor {
         }
         usage = clampPercent(usage);
 
+        List<Double> perCore = new ArrayList<>();
+        if (!coreTimes.isEmpty()) {
+            boolean canCompare = lastCoreTimes != null
+                    && lastCoreTimes.length == coreTimes.size()
+                    && now - lastCpuAt >= 0;
+            for (int i = 0; i < coreTimes.size(); i++) {
+                double coreUsage = 0;
+                if (canCompare) {
+                    long totalDelta = coreTimes.get(i)[0] - lastCoreTimes[i][0];
+                    long idleDelta = coreTimes.get(i)[1] - lastCoreTimes[i][1];
+                    if (totalDelta > 0) coreUsage = 100.0 * (1.0 - (double) idleDelta / totalDelta);
+                }
+                perCore.add(round(clampPercent(coreUsage)));
+            }
+            lastCoreTimes = coreTimes.toArray(new long[0][]);
+        }
+
+        if (perCore.isEmpty()) perCore.addAll(windowsPerCore());
         double[] load = loadAverage();
         Map<String, Object> cpu = new LinkedHashMap<>();
         cpu.put("usage", round(usage));
         cpu.put("load1", load[0]);
         cpu.put("load5", load[1]);
         cpu.put("load15", load[2]);
-        cpu.put("cores", Runtime.getRuntime().availableProcessors());
+        cpu.put("cores", !perCore.isEmpty()
+                ? perCore.size()
+                : (coreTimes.isEmpty() ? Runtime.getRuntime().availableProcessors() : coreTimes.size()));
+        cpu.put("perCore", perCore);
         cpu.put("model", cpuModel());
         return cpu;
+    }
+
+    private static long[] cpuTimes(String line) {
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length < 5) return null;
+        long total = 0;
+        for (int i = 1; i <= 8 && i < parts.length; i++) {
+            total += parseLong(parts[i]);
+        }
+        long idle = parseLong(parts[4]) + parseLong(parts[5]);
+        return new long[]{total, idle};
+    }
+
+    /** Windows 本地开发环境的每核心回退；生产 Linux 不会走到这里。 */
+    private static List<Double> windowsPerCore() {
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            return List.of();
+        }
+        String script = "Get-Counter '\\Processor(*)\\% Processor Time' -ErrorAction SilentlyContinue | "
+                + "Select-Object -ExpandProperty CounterSamples | "
+                + "ForEach-Object { $_.InstanceName + '=' + [math]::Round($_.CookedValue,1) }";
+        Process process = null;
+        try {
+            process = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+                    .redirectErrorStream(true)
+                    .start();
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return List.of();
+            }
+            TreeMap<Integer, Double> values = new TreeMap<>();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    int eq = line.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = line.substring(0, eq).trim();
+                    if (!name.matches("\\d+")) continue;
+                    try {
+                        values.put(Integer.parseInt(name),
+                                round(clampPercent(Double.parseDouble(line.substring(eq + 1).trim()))));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return new ArrayList<>(values.values());
+        } catch (Exception ignored) {
+            if (process != null) process.destroyForcibly();
+            return List.of();
+        }
     }
 
     private static Map<String, Object> memory() {
