@@ -37,6 +37,14 @@ public final class MailService {
 
     public void sendVerificationCode(String to, String code, int minutes,
                                      String siteName, String siteShortName) throws IOException {
+        String shortName = siteShortName == null || siteShortName.isBlank() ? "星空社" : siteShortName;
+        String title = siteName == null || siteName.isBlank() ? "星空社皮肤站" : siteName;
+        String html = verificationHtml(title, code, minutes);
+        send(to, "【" + shortName + "】邮箱验证码", html);
+    }
+
+    /** 发送任意 HTML 邮件（用于插件通知等）。 */
+    public void send(String to, String subject, String html) throws IOException {
         if (!enabled()) throw new IOException("邮件服务未启用");
         if (config.mailHost.isBlank() || config.mailUsername.isBlank()
                 || config.mailPassword.isBlank() || config.mailFrom.isBlank()) {
@@ -44,10 +52,7 @@ public final class MailService {
         }
 
         String fromName = config.mailFromName.isBlank() ? "星空社皮肤站" : config.mailFromName;
-        String shortName = siteShortName == null || siteShortName.isBlank() ? "星空社" : siteShortName;
-        String title = siteName == null || siteName.isBlank() ? "星空社皮肤站" : siteName;
-        String html = verificationHtml(title, code, minutes);
-        String payload = buildMessage(to, fromName, "【" + shortName + "】邮箱验证码", html);
+        String payload = buildMessage(to, fromName, subject, html);
 
         try (Socket socket = openSocket();
              BufferedReader reader = new BufferedReader(

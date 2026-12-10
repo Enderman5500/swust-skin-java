@@ -752,6 +752,17 @@ public final class Plugins {
         }
 
         @Override
+        public boolean sendMail(String to, String subject, String html) {
+            try {
+                app.mail.send(to, subject, html);
+                return true;
+            } catch (Exception e) {
+                warn("邮件发送失败（" + to + "）：" + e.getMessage());
+                return false;
+            }
+        }
+
+        @Override
         public void registerRoute(String method, String path, SkinPlugin.RouteHandler handler) {
             addRoute(method, path, handler, false);
         }

@@ -1,0 +1,19 @@
+{
+  "id": "failover-mail",
+  "name": "故障邮件通知",
+  "version": "1.0.0",
+  "description": "生产站切换到阿里云备用站、以及恢复切回生产站时，向管理后台配置的多个邮箱发送通知。仅后台显示。",
+  "author": "星空社技术组",
+  "mainClass": "cn.edu.swust.mc.skin.plugins.failovernotify.FailoverNotifyPlugin",
+  "client": "client.mjs",
+  "enabledByDefault": true,
+  "adminNav": [
+    {
+      "title": "故障邮件通知",
+      "category": "系统",
+      "icon": "archive",
+      "order": 40,
+      "path": "#/admin/plugin/failover-mail"
+    }
+  ]
+}
