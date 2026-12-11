@@ -138,7 +138,7 @@ final class ProcessManager {
     Map<String, Object> stop(String instanceId) {
         Runtime runtime = requireRuntime(instanceId);
         if (!runtime.isAlive()) return runtime.status();
-        runtime.command("stop");
+        stopGracefully(runtime);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         while (System.nanoTime() < deadline && runtime.isAlive()) {
             try {
@@ -153,10 +153,24 @@ final class ProcessManager {
         return status;
     }
 
+    /**
+     * Docker 的 attach 客户端在面板重启后可能已经关闭 stdin（容器内部的输入流）。
+     * 此时写入 stop 会报 Stream closed，改用 docker stop 发送 SIGTERM，仍可优雅停服。
+     */
+    private void stopGracefully(Runtime runtime) {
+        try {
+            runtime.command("stop");
+        } catch (IllegalStateException e) {
+            if (runtime.containerName == null) throw e;
+            context.warn("控制台输入已关闭，改用 Docker 停止容器：" + runtime.containerName);
+            dockerOutput("stop", "--time", "30", runtime.containerName);
+        }
+    }
+
     Map<String, Object> restart(InstanceStore.Instance instance) throws IOException {
         Runtime runtime = runtimes.get(instance.id());
         if (runtime != null && runtime.isAlive()) {
-            runtime.command("stop");
+            stopGracefully(runtime);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (System.nanoTime() < deadline && runtime.isAlive()) {
                 try {
