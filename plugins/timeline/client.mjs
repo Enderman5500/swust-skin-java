@@ -43,9 +43,13 @@ function dateText(value) {
   return `${date.year}.${date.month}.${date.day}`;
 }
 
+const TIMELINE_MEDIA_PREFIX = '/api/plugins/timeline/media?file=';
+const TIMELINE_MEDIA_FILE = /^[a-f0-9]{32}\.(png|jpg|gif|webp)$/i;
+
 function mediaUrl(value) {
   const url = String(value || '');
-  return url.startsWith('/api/plugins/timeline/media?file=') ? url : '';
+  if (!url.startsWith(TIMELINE_MEDIA_PREFIX)) return '';
+  return TIMELINE_MEDIA_FILE.test(url.slice(TIMELINE_MEDIA_PREFIX.length)) ? url : '';
 }
 
 function safeLink(value) {
