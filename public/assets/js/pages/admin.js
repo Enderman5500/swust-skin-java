@@ -222,7 +222,7 @@ export async function render(root, ctx) {
                   ${group.items
                     .map(
                       (item) => `
-                    <a href="${item.href}" class="${item.key === active ? 'is-active' : ''}" title="${ui.escapeHtml(
+                    <a href="${ui.escapeHtml(item.href)}" class="${item.key === active ? 'is-active' : ''}" title="${ui.escapeHtml(
                       item.label
                     )}">
                       ${icon(item.icon)}

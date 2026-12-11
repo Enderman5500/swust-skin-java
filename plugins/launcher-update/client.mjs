@@ -99,10 +99,10 @@ export async function mount(root, ctx) {
 
           <section class="lu-card">
             <h2>发布版本</h2>
-            <p>发布后会生成 signed manifest，启动器下一次检查即可收到。</p>
+            <p>发布后会生成 signed manifest。新版本默认进入测试版通道，测试通过后再切换到稳定版发布。</p>
             <div class="lu-form">
               <label class="field"><span>版本号</span><input class="input" data-version placeholder="1.2.17" /></label>
-              <label class="field"><span>发布通道</span><select class="input" data-channel><option value="stable">稳定版</option><option value="beta">测试版</option></select></label>
+              <label class="field"><span>发布通道</span><select class="input" data-channel><option value="beta" selected>测试版</option><option value="stable">稳定版</option></select></label>
               <label class="field full"><span>最低启动器版本</span><input class="input" data-minversion placeholder="可留空，例如 1.2.0" /></label>
               <label class="field full"><span>更新说明</span><textarea class="input" data-notes rows="5" placeholder="支持多行文本"></textarea></label>
               <label class="row full" style="gap:8px"><input type="checkbox" data-mandatory /> <span>强制更新</span></label>

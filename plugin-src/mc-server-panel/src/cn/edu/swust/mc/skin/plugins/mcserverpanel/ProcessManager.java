@@ -355,6 +355,8 @@ final class ProcessManager {
         command.add("1024");
         command.add("--security-opt");
         command.add("no-new-privileges");
+        command.add("--cap-drop");
+        command.add("ALL");
         command.add("--stop-timeout");
         command.add("30");
         command.add("-v");

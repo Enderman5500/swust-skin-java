@@ -157,7 +157,9 @@ final class TimelineService {
         String url = text(value);
         if (url.isEmpty()) return "";
         if (url.length() > 500) throw Web.badRequest("图片地址过长");
-        if (url.startsWith("/api/plugins/timeline/media?file=")) return url;
+        if (url.matches("^/api/plugins/timeline/media\\?file=[a-f0-9]{32}\\.(png|jpg|gif|webp)$")) {
+            return url;
+        }
         throw Web.badRequest("图片地址不合法，请通过上传添加图片");
     }
 

@@ -124,7 +124,8 @@ final class SftpService {
             item.put("remainingSeconds", Math.max(0, (token.expiresAt - System.currentTimeMillis()) / 1000));
             result.add(item);
         }
-        result.sort(Comparator.comparingLong(item -> (long) item.get("expiresAt")));
+        // activeTokens() 已按 expiresAt 升序排列；expiresAt 在返回给前端时是 ISO 字符串，
+        // 不能在这里再按 long 排序，否则会抛 String cannot be cast to Long。
         return result;
     }
 

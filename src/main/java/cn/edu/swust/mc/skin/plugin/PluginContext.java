@@ -52,4 +52,10 @@ public interface PluginContext {
 
     /** 校验 authlib/Yggdrasil accessToken，返回对应站点用户 ID；无效返回 null。 */
     String siteUserIdByYggdrasilToken(String accessToken);
+
+    /**
+     * 使用站点 SMTP 配置发送 HTML 邮件。
+     * @return 发送成功返回 true；邮件未启用或发送失败返回 false。
+     */
+    boolean sendMail(String to, String subject, String html);
 }

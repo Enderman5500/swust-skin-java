@@ -2,7 +2,7 @@ import { API, copy, esc, formatDateTime, formatDuration, setLoading } from './ut
 
 const DURATIONS = [10, 30, 60, 120];
 
-export function openSftpToken(ctx, instance) {
+export function openSftpToken(ctx, instance, onToken = null) {
   const content = document.createElement('div');
   content.innerHTML = `
     <div class="mcp-sftp-intro">
@@ -42,7 +42,8 @@ export function openSftpToken(ctx, instance) {
               minutes,
             });
             close();
-            setTimeout(() => showToken(ctx, token), 120);
+            if (typeof onToken === 'function') onToken(token);
+            else setTimeout(() => showToken(ctx, token), 120);
           } catch (error) {
             setLoading(ctx, button, false);
             ctx.toast(error.message, 'error');

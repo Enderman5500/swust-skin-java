@@ -4,7 +4,6 @@ import cn.edu.swust.mc.skin.Web;
 import cn.edu.swust.mc.skin.plugin.PluginContext;
 import cn.edu.swust.mc.skin.plugin.PluginResponse;
 
-import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,13 +23,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import java.util.zip.Deflater;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
+
+import org.apache.commons.compress.archivers.zip.DefaultBackingStoreSupplier;
+import org.apache.commons.compress.archivers.zip.ParallelScatterZipCreator;
+import org.apache.commons.compress.archivers.zip.Zip64Mode;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
+import org.apache.commons.compress.archivers.zip.ZipMethod;
+import org.apache.commons.compress.parallel.InputStreamSupplier;
 
 /** 实例自动备份：定时打包实例目录、按留存数量清理并支持下载。 */
 final class BackupService {
@@ -279,36 +286,82 @@ final class BackupService {
     private long zip(Path source, Path target) throws IOException {
         if (!Files.isDirectory(source)) throw Web.notFound("实例目录不存在");
         long sourceBytes = 0;
+
+        // ZIP 的 deflate 是单线程的。Commons Compress 的 ParallelScatterZipCreator
+        // 会把每个文件独立压缩到临时文件，最后按顺序汇总成标准 zip，从而吃满多核。
+        int workers = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() - 2));
+        ExecutorService executor = Executors.newFixedThreadPool(workers, runnable -> {
+            Thread thread = new Thread(runnable, "mc-server-panel-zip");
+            thread.setDaemon(true);
+            return thread;
+        });
+        Path tempDir = Files.createTempDirectory(target.getParent(), ".parallel-");
         try (OutputStream fileOut = Files.newOutputStream(target);
-             ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(fileOut), StandardCharsets.UTF_8)) {
-            zip.setLevel(Deflater.DEFAULT_COMPRESSION);
+             ZipArchiveOutputStream zip = new ZipArchiveOutputStream(fileOut)) {
+            zip.setEncoding(StandardCharsets.UTF_8.name());
+            zip.setUseZip64(Zip64Mode.AsNeeded);
+            ParallelScatterZipCreator scatter = new ParallelScatterZipCreator(
+                    executor,
+                    new DefaultBackingStoreSupplier(tempDir),
+                    Deflater.DEFAULT_COMPRESSION);
+
             try (Stream<Path> stream = Files.walk(source)) {
                 for (Path path : (Iterable<Path>) stream::iterator) {
                     if (path.equals(source) || Files.isSymbolicLink(path)) continue;
                     String name = source.relativize(path).toString().replace('\\', '/');
                     if (name.isEmpty()) continue;
                     if (Files.isDirectory(path)) {
-                        ZipEntry entry = new ZipEntry(name.endsWith("/") ? name : name + "/");
+                        ZipArchiveEntry entry = new ZipArchiveEntry(name.endsWith("/") ? name : name + "/");
+                        entry.setMethod(ZipMethod.DEFLATED.getCode());
                         entry.setTime(Files.getLastModifiedTime(path).toMillis());
-                        zip.putNextEntry(entry);
-                        zip.closeEntry();
+                        scatter.addArchiveEntry(entry, InputStream::nullInputStream);
                         continue;
                     }
                     if (!Files.isRegularFile(path)) continue;
                     long size = Files.size(path);
-                    ZipEntry entry = new ZipEntry(name);
+                    ZipArchiveEntry entry = new ZipArchiveEntry(name);
+                    entry.setMethod(ZipMethod.DEFLATED.getCode());
                     entry.setTime(Files.getLastModifiedTime(path).toMillis());
-                    zip.putNextEntry(entry);
-                    try (InputStream input = Files.newInputStream(path)) {
-                        byte[] buffer = new byte[64 * 1024];
-                        int read;
-                        while ((read = input.read(buffer)) >= 0) {
-                            zip.write(buffer, 0, read);
+                    InputStreamSupplier input = () -> {
+                        try {
+                            return Files.newInputStream(path);
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
                         }
-                    }
-                    zip.closeEntry();
+                    };
+                    scatter.addArchiveEntry(entry, input);
                     sourceBytes += size;
                 }
+            }
+
+            try {
+                scatter.writeTo(zip);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("备份压缩被中断", e);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof UncheckedIOException uio) {
+                    Throwable nested = uio.getCause();
+                    if (nested instanceof IOException io2) throw io2;
+                    if (nested instanceof RuntimeException runtime) throw runtime;
+                    throw new IOException("并行压缩失败", nested == null ? uio : nested);
+                }
+                if (cause instanceof IOException io) throw io;
+                throw new IOException("并行压缩失败", cause);
+            }
+        } finally {
+            executor.shutdownNow();
+            try (Stream<Path> paths = Files.walk(tempDir)) {
+                paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (IOException ignored) {
+                        // 临时文件清理失败不影响备份结果
+                    }
+                });
+            } catch (IOException ignored) {
+                // 同上
             }
         }
         return sourceBytes;
