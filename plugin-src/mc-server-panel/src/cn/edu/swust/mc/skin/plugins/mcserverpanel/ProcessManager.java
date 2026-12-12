@@ -154,17 +154,15 @@ final class ProcessManager {
     }
 
     /**
-     * Docker 的 attach 客户端在面板重启后可能已经关闭 stdin（容器内部的输入流）。
-     * 此时写入 stop 会报 Stream closed，改用 docker stop 发送 SIGTERM，仍可优雅停服。
+     * Docker 容器的 stdin 在面板重启/重新 attach 后可能已经关闭，写入 stop 不一定生效。
+     * 因此容器优先用 docker stop（SIGTERM，触发 JVM 关服钩子保存世界），失败才回退控制台。
      */
     private void stopGracefully(Runtime runtime) {
-        try {
-            runtime.command("stop");
-        } catch (IllegalStateException e) {
-            if (runtime.containerName == null) throw e;
-            context.warn("控制台输入已关闭，改用 Docker 停止容器：" + runtime.containerName);
-            dockerOutput("stop", "--time", "30", runtime.containerName);
+        if (runtime.containerName != null) {
+            if (dockerSucceeds(45, "stop", "-t", "30", runtime.containerName)) return;
+            context.warn("Docker 停止容器失败，回退控制台 stop：" + runtime.containerName);
         }
+        runtime.command("stop");
     }
 
     Map<String, Object> restart(InstanceStore.Instance instance) throws IOException {
