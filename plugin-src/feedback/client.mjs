@@ -212,6 +212,9 @@ const STYLE = `
 .fb-date-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
 .fb-date-hint { font-size: 10px; color: var(--muted); }
 .fb-edit-assignee { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fff; font-size: 12.5px; color: var(--navy); }
+.fb-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--navy); font-weight: 600; cursor: pointer; }
+.fb-switch input { width: 16px; height: 16px; }
+.fb-notice { padding: 10px 12px; border-radius: 9px; border: 1px solid rgba(207,170,85,.5); background: rgba(232,201,122,.14); color: #a1752c; font-size: 11.5px; line-height: 1.7; margin-bottom: 12px; }
 .fb-edit-assignee > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fb-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
@@ -355,6 +358,7 @@ export async function mount(root, ctx) {
   let disposed = false;
   let tab = ctx.query?.tab === 'admin' && isAdmin ? 'admin'
     : ctx.query?.tab === 'categories' && isAdmin ? 'categories'
+    : ctx.query?.tab === 'notifications' && isAdmin ? 'notifications'
     : 'mine';
 
   const mine = { mode: 'list', id: null, filters: { keyword: '', status: '', type: '', severity: '', page: 1, size: 10 }, data: null, detail: null };
@@ -385,6 +389,7 @@ export async function mount(root, ctx) {
             <button class="chip is-active" data-tab="mine" role="tab">我的反馈</button>
             ${isAdmin ? '<button class="chip" data-tab="admin" role="tab">反馈管理</button>' : ''}
             ${isAdmin ? '<button class="chip" data-tab="categories" role="tab">分类管理</button>' : ''}
+            ${isAdmin ? '<button class="chip" data-tab="notifications" role="tab">通知管理</button>' : ''}
           </div>
         </div>
       </header>
@@ -410,6 +415,7 @@ export async function mount(root, ctx) {
     }
     return tab === 'admin' ? renderAdmin()
       : tab === 'categories' ? renderCategoryAdmin()
+      : tab === 'notifications' ? renderNotificationAdmin()
       : renderMine();
   }
 
@@ -448,7 +454,7 @@ export async function mount(root, ctx) {
 
   async function switchTab(next) {
     if (next === tab) return;
-    if ((next === 'admin' || next === 'categories') && !isAdmin) return;
+    if ((next === 'admin' || next === 'categories' || next === 'notifications') && !isAdmin) return;
     await runViewTransition(async () => {
       tab = next;
       root.querySelectorAll('[data-tab]').forEach((item) => {
@@ -1908,7 +1914,11 @@ export async function mount(root, ctx) {
   /** 在弹窗里绑定可多选的默认处理人，返回可读取当前选择的 getter。 */
   function bindAssigneePicker(modal, initial) {
     let people = (initial || [])
-      .map((person) => ({ id: String(person.id), name: person.name || String(person.id) }))
+      .map((person) => ({
+        id: String(person.id),
+        name: person.name || String(person.id),
+        email: person.email || '',
+      }))
       .filter((person) => person.id);
     const label = modal.bodyEl.querySelector('[data-assignee-label]');
     const paint = () => {
@@ -1920,7 +1930,11 @@ export async function mount(root, ctx) {
         title: '选择默认处理人（可多选）',
         initial: people,
         onConfirm: (selected) => {
-          people = selected.map((person) => ({ id: person.id, name: person.name || person.id }));
+          people = selected.map((person) => ({
+            id: person.id,
+            name: person.name || person.id,
+            email: person.email || '',
+          }));
           paint();
         },
       });
@@ -2128,6 +2142,112 @@ export async function mount(root, ctx) {
     }
   }
 
+  // ---------------------------------------------------------------- 通知管理
+
+  let notificationData = null;
+
+  async function renderNotificationAdmin() {
+    view.innerHTML = '<div class="plugin-loading">正在读取通知设置…</div>';
+    try {
+      const data = await api.get(`${BASE}/admin/notifications`);
+      if (disposed) return;
+      notificationData = data;
+      paintNotificationAdmin();
+    } catch (error) {
+      view.innerHTML = `<div class="fb-empty"><h3>通知设置加载失败</h3><p>${esc(error.message || '未知错误')}</p></div>`;
+    }
+  }
+
+  function paintNotificationAdmin() {
+    const data = notificationData || {};
+    let assignee = data.defaultAssignee?.email
+      ? {
+        id: data.defaultAssignee.id || '',
+        name: data.defaultAssignee.name || data.defaultAssignee.email,
+        email: data.defaultAssignee.email,
+      }
+      : null;
+    view.innerHTML = `
+      <div class="fb-panel">
+        <div class="fb-panel-head">
+          <div>
+            <h2>邮件通知</h2>
+            <p>新反馈、处理人变动以及给出结论时会自动发送邮件提醒。正文为纯文本模板，换行会保留。</p>
+          </div>
+        </div>
+        ${data.mailEnabled ? '' : '<div class="fb-notice">宿主邮件服务未启用（MAIL_ENABLED=0）或 SMTP 配置不完整，保存设置后也不会实际发信。</div>'}
+        <div class="fb-form">
+          <div class="fb-field is-wide"><span>邮件提醒</span>
+            <label class="fb-switch"><input type="checkbox" data-notify-enabled ${data.enabled ? 'checked' : ''}> 启用邮件提醒</label>
+          </div>
+          <div class="fb-field is-wide"><span>默认处理人（分类未配置默认处理人时通知该成员来指派）</span>
+            <div class="fb-edit-assignee">
+              <span data-notify-assignee></span>
+              <button type="button" class="btn btn-ghost btn-sm" data-notify-pick>选择成员</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-notify-clear>清除</button>
+            </div>
+            <small>${data.adminEmail ? `未设置时兜底发送到管理员邮箱 ${esc(data.adminEmail)}` : '未设置且无管理员邮箱时不会通知默认处理人'}</small>
+          </div>
+          <label class="fb-field is-wide"><span>邮件主题模板</span>
+            <input data-notify-subject maxlength="240" value="${esc(data.subjectTemplate || '')}">
+          </label>
+          <label class="fb-field is-wide"><span>邮件正文模板</span>
+            <textarea data-notify-body style="min-height:220px">${esc(data.bodyTemplate || '')}</textarea>
+            <small>可用变量：{title} {id} {author} {category} {type} {severity} {status} {assignees} {url} {recipient} {message} {siteName}</small>
+          </label>
+        </div>
+        <div class="fb-form-actions">
+          <button class="btn btn-ghost" data-notify-test>发送测试邮件</button>
+          <button class="btn btn-primary" data-notify-save>保存设置</button>
+        </div>
+      </div>
+    `;
+    const label = view.querySelector('[data-notify-assignee]');
+    const paintAssignee = () => {
+      label.textContent = assignee ? `${assignee.name} · ${assignee.email}` : '未设置';
+    };
+    paintAssignee();
+    view.querySelector('[data-notify-pick]')?.addEventListener('click', () => {
+      pickSingleUser('选择默认处理人', (person) => {
+        const email = (person.email || '').trim();
+        if (!email) {
+          toast('所选成员没有邮箱，无法接收通知', 'error');
+          return;
+        }
+        assignee = { id: person.id, name: person.name || person.id, email };
+        paintAssignee();
+      });
+    });
+    view.querySelector('[data-notify-clear]')?.addEventListener('click', () => {
+      assignee = null;
+      paintAssignee();
+    });
+    view.querySelector('[data-notify-save]')?.addEventListener('click', async () => {
+      const payload = {
+        enabled: Boolean(view.querySelector('[data-notify-enabled]')?.checked),
+        subjectTemplate: view.querySelector('[data-notify-subject]')?.value || '',
+        bodyTemplate: view.querySelector('[data-notify-body]')?.value || '',
+        defaultAssignee: assignee || {},
+      };
+      try {
+        const saved = await api.post(`${BASE}/admin/notifications`, payload);
+        notificationData = saved;
+        toast('通知设置已保存', 'success');
+        paintNotificationAdmin();
+      } catch (error) {
+        toast(error.message || '保存失败', 'error');
+      }
+    });
+    view.querySelector('[data-notify-test]')?.addEventListener('click', async () => {
+      try {
+        await api.post(`${BASE}/admin/notifications/test`, {});
+        toast('测试邮件已发送，请检查管理员邮箱', 'success');
+      } catch (error) {
+        toast(error.message || '测试邮件发送失败', 'error');
+      }
+    });
+  }
+
   // ---------------------------------------------------------------- 成员选择器
 
   function pickSingleUser(title, done) {
@@ -2212,7 +2332,7 @@ export async function mount(root, ctx) {
           const id = String(person.id);
           if (checkbox.checked) {
             if (!multiple) selected.clear();
-            selected.set(id, { id, name: person.nickname || person.username || id });
+            selected.set(id, { id, name: person.nickname || person.username || id, email: person.email || '' });
           } else {
             selected.delete(id);
           }
@@ -2268,7 +2388,7 @@ export async function mount(root, ctx) {
         return;
       }
       if (!multiple) selected.clear();
-      selected.set(name, { id: name, name });
+      selected.set(name, { id: name, name, email: '' });
       input.value = '';
       paintSelected();
       paintList();

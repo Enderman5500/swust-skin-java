@@ -1,6 +1,8 @@
 package cn.edu.swust.mc.skin.plugins.feedback;
 
 import cn.edu.swust.mc.skin.AuthUser;
+import cn.edu.swust.mc.skin.Config;
+import cn.edu.swust.mc.skin.MailService;
 import cn.edu.swust.mc.skin.Web;
 import cn.edu.swust.mc.skin.plugin.PluginContext;
 import cn.edu.swust.mc.skin.plugin.PluginRequest;
@@ -21,11 +23,21 @@ import java.util.Map;
 public final class FeedbackPlugin implements SkinPlugin {
 
     private FeedbackService service;
+    private FeedbackNotifier notifier;
 
     @Override
     public void activate(PluginContext ctx) throws Exception {
         FeedbackStore store = new FeedbackStore(ctx);
-        service = new FeedbackService(store);
+        Config config = null;
+        MailService mail = null;
+        try {
+            config = new Config();
+            mail = new MailService(config);
+        } catch (Throwable e) {
+            ctx.warn("邮件服务初始化失败，通知功能将不可用：" + e.getMessage());
+        }
+        notifier = new FeedbackNotifier(store, ctx, config, mail);
+        service = new FeedbackService(store, notifier);
         ctx.info("数据目录：" + ctx.dataDir());
 
         // ---------------- 用户端 ----------------
@@ -87,6 +99,14 @@ public final class FeedbackPlugin implements SkinPlugin {
             Map<String, Object> body = request.json();
             return service.deleteCategory(required(text(body.get("id")), "id"));
         });
+        ctx.registerAdminRoute("GET", "/admin/notifications", request ->
+                notifier.settingsForAdmin());
+        ctx.registerAdminRoute("POST", "/admin/notifications", request ->
+                notifier.saveSettings(request.json()));
+        ctx.registerAdminRoute("POST", "/admin/notifications/test", request -> {
+            notifier.sendTest(requireUser(request));
+            return Map.of("sent", true);
+        });
         ctx.registerAdminRoute("GET", "/admin/feedback", request ->
                 service.adminFeedback(feedbackId(request)));
         ctx.registerAdminRoute("POST", "/admin/reply", request -> service.adminReply(
@@ -111,6 +131,11 @@ public final class FeedbackPlugin implements SkinPlugin {
         });
 
         ctx.info("问题反馈插件已就绪");
+    }
+
+    @Override
+    public void deactivate() {
+        if (notifier != null) notifier.shutdown();
     }
 
     private static AuthUser requireUser(PluginRequest request) {
@@ -161,6 +186,7 @@ public final class FeedbackPlugin implements SkinPlugin {
                 if (item instanceof Map<?, ?> map) {
                     entry.put("id", text(map.get("id")));
                     entry.put("name", text(map.get("name")));
+                    entry.put("email", text(map.get("email")));
                 } else if (item != null) {
                     entry.put("id", text(item));
                     entry.put("name", text(item));

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * 问题反馈用例编排。
@@ -45,6 +46,7 @@ final class FeedbackService {
     private static final int MAX_COMMENT_COUNT = 200;
     private static final int MAX_ACTIVITY_COUNT = 200;
     private static final long ARCHIVE_GRACE_MILLIS = ARCHIVE_GRACE_DAYS * 86_400_000L;
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private static final String PENDING = "pending";
@@ -67,9 +69,11 @@ final class FeedbackService {
             "archive", "归档");
 
     private final FeedbackStore store;
+    private final FeedbackNotifier notifier;
 
-    FeedbackService(FeedbackStore store) {
+    FeedbackService(FeedbackStore store, FeedbackNotifier notifier) {
         this.store = store;
+        this.notifier = notifier;
     }
 
     // ------------------------------------------------------------------ 用户端
@@ -80,6 +84,7 @@ final class FeedbackService {
         doc.put("id", nextId());
         doc.put("authorId", user.id);
         doc.put("authorName", displayName(user));
+        doc.put("authorEmail", user.email == null ? "" : user.email.trim().toLowerCase());
         doc.put("title", normalizeTitle(text(body.get("title"))));
         doc.put("description", normalizeDescription(text(body.get("description"))));
         doc.put("type", typeOf(text(body.get("type")), true));
@@ -102,6 +107,7 @@ final class FeedbackService {
         List<Map<String, Object>> rows = store.feedbacks();
         rows.add(doc);
         store.writeFeedbacks(rows);
+        notifier.onSubmit(doc, categoryAssignees(category));
         return view(doc, user.id, false);
     }
 
@@ -142,10 +148,14 @@ final class FeedbackService {
             if (!nextAttachments.contains(url)) store.deleteAttachment(url);
         }
         record(doc, user.id, displayName(user), "update", "", now);
+        List<Map<String, Object>> addedAssignees = new ArrayList<>();
         if (!str(category.get("id")).equals(previousCategoryId)) {
-            applyCategoryDefaultAssignee(doc, category, now);
+            addedAssignees = applyCategoryDefaultAssignee(doc, category, now);
         }
         persist(doc);
+        if (!addedAssignees.isEmpty()) {
+            notifier.onAssigneesChanged(doc, addedAssignees, List.of(), user.id);
+        }
         return view(doc, user.id, false);
     }
 
@@ -225,9 +235,13 @@ final class FeedbackService {
     synchronized Map<String, Object> adminStatus(AuthUser operator, String id, String status, String note) {
         Map<String, Object> doc = find(id);
         long now = System.currentTimeMillis();
+        String target = statusOf(status, true);
         claim(doc, operator, now);
-        changeStatus(doc, statusOf(status, true), operator, note, now);
+        changeStatus(doc, target, operator, note, now);
         persist(doc);
+        if (RESOLVED.equals(target) || REJECTED.equals(target)) {
+            notifier.onConcluded(doc, target);
+        }
         return view(doc, null, true);
     }
 
@@ -250,7 +264,10 @@ final class FeedbackService {
         if (next.size() > MAX_ASSIGNEE_COUNT) {
             throw Web.badRequest("单条反馈最多只能有 " + MAX_ASSIGNEE_COUNT + " 个处理人");
         }
-        if (assigneeIds(next).equals(assigneeIds(assignees(doc)))) {
+        List<Map<String, Object>> previous = assignees(doc);
+        List<String> previousIds = assigneeIds(previous);
+        List<String> nextIds = assigneeIds(next);
+        if (nextIds.equals(previousIds)) {
             throw Web.badRequest("处理人没有变化");
         }
         long now = System.currentTimeMillis();
@@ -265,6 +282,15 @@ final class FeedbackService {
                     "处理人：" + String.join("、", names), now);
         }
         persist(doc);
+        List<Map<String, Object>> added = new ArrayList<>();
+        for (Map<String, Object> item : next) {
+            if (!previousIds.contains(str(item.get("id")))) added.add(item);
+        }
+        List<Map<String, Object>> removed = new ArrayList<>();
+        for (Map<String, Object> item : previous) {
+            if (!nextIds.contains(str(item.get("id")))) removed.add(item);
+        }
+        notifier.onAssigneesChanged(doc, added, removed, operator.id);
         return view(doc, null, true);
     }
 
@@ -602,7 +628,13 @@ final class FeedbackService {
             activities.add(item);
         }
 
-        List<Map<String, Object>> assignees = assignees(doc);
+        List<Map<String, Object>> assignees = new ArrayList<>();
+        for (Map<String, Object> raw : assignees(doc)) {
+            Map<String, Object> item = FeedbackStore.row();
+            item.put("id", str(raw.get("id")));
+            item.put("name", str(raw.get("name")));
+            assignees.add(item);
+        }
         List<String> assigneeIds = assigneeIds(assignees);
 
         Map<String, Object> view = FeedbackStore.row();
@@ -684,6 +716,7 @@ final class FeedbackService {
             Map<String, Object> entry = FeedbackStore.row();
             entry.put("id", id);
             entry.put("name", name.isEmpty() ? id : truncate(name, 64));
+            entry.put("email", cleanEmail(item.get("email")));
             result.add(entry);
             if (result.size() >= MAX_ASSIGNEE_COUNT) break;
         }
@@ -709,12 +742,15 @@ final class FeedbackService {
             for (Object item : items) {
                 String id;
                 String name;
+                String email;
                 if (item instanceof Map<?, ?> map) {
                     id = text(map.get("id"));
                     name = text(map.get("name"));
+                    email = text(map.get("email"));
                 } else {
                     id = text(item);
                     name = id;
+                    email = "";
                 }
                 id = trim(id);
                 if (id.isEmpty() || !seen.add(id)) continue;
@@ -722,6 +758,7 @@ final class FeedbackService {
                 Map<String, Object> entry = FeedbackStore.row();
                 entry.put("id", id);
                 entry.put("name", name.isEmpty() ? id : truncate(name, 64));
+                entry.put("email", cleanEmail(email));
                 result.add(entry);
                 if (result.size() >= MAX_ASSIGNEE_COUNT) break;
             }
@@ -738,12 +775,13 @@ final class FeedbackService {
     }
 
     /** 分类配置了默认处理人时，提交/改分类后自动加入处理人名单。 */
-    private void applyCategoryDefaultAssignee(Map<String, Object> doc, Map<String, Object> category, long now) {
+    private List<Map<String, Object>> applyCategoryDefaultAssignee(Map<String, Object> doc,
+                                                                   Map<String, Object> category, long now) {
         List<Map<String, Object>> defaults = categoryAssignees(category);
-        if (defaults.isEmpty()) return;
+        List<Map<String, Object>> addedItems = new ArrayList<>();
+        if (defaults.isEmpty()) return addedItems;
         List<Map<String, Object>> assignees = assignees(doc);
         List<String> existing = assigneeIds(assignees);
-        List<String> added = new ArrayList<>();
         for (Map<String, Object> candidate : defaults) {
             String assigneeId = str(candidate.get("id"));
             if (assigneeId.isEmpty() || existing.contains(assigneeId)
@@ -753,13 +791,17 @@ final class FeedbackService {
             Map<String, Object> item = FeedbackStore.row();
             item.put("id", assigneeId);
             item.put("name", str(candidate.get("name")));
+            item.put("email", str(candidate.get("email")));
             assignees.add(item);
             existing.add(assigneeId);
-            added.add(str(candidate.get("name")));
+            addedItems.add(item);
         }
-        if (added.isEmpty()) return;
+        if (addedItems.isEmpty()) return addedItems;
+        List<String> names = new ArrayList<>();
+        for (Map<String, Object> item : addedItems) names.add(str(item.get("name")));
         setMutableList(doc, "assignees", assignees);
-        record(doc, SYSTEM_ACTOR, "系统", "assign", "按分类默认处理人指派：" + String.join("、", added), now);
+        record(doc, SYSTEM_ACTOR, "系统", "assign", "按分类默认处理人指派：" + String.join("、", names), now);
+        return addedItems;
     }
 
     private void claim(Map<String, Object> doc, AuthUser operator, long now) {
@@ -1000,11 +1042,17 @@ final class FeedbackService {
                 Map<String, Object> assignee = FeedbackStore.row();
                 assignee.put("id", id);
                 assignee.put("name", name.isEmpty() ? id : truncate(name, 64));
+                assignee.put("email", cleanEmail(item.get("email")));
                 result.add(assignee);
                 if (result.size() >= MAX_ASSIGNEE_COUNT) break;
             }
         }
         return result;
+    }
+
+    private static String cleanEmail(Object value) {
+        String email = trim(text(value)).toLowerCase();
+        return EMAIL_PATTERN.matcher(email).matches() ? email : "";
     }
 
     private static long num(Object value) {

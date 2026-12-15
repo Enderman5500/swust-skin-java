@@ -61,6 +61,16 @@ final class FeedbackStore {
         write("categories.json", rows);
     }
 
+    synchronized Map<String, Object> notifications() {
+        return read(dataDir.resolve("notifications.json"),
+                new TypeReference<Map<String, Object>>() {
+                }, new LinkedHashMap<>());
+    }
+
+    synchronized void writeNotifications(Map<String, Object> value) {
+        write("notifications.json", value);
+    }
+
     /** 附件以数据库为主数据，文件目录只做读取缓存，避免部署环境目录不可写导致上传失败。 */
     synchronized void saveAttachment(String name, byte[] data) {
         if (!validAttachmentName(name)) throw Web.badRequest("附件名不合法");
