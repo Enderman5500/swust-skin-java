@@ -212,8 +212,8 @@ const STYLE = `
 .fb-date-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
 .fb-date-hint { font-size: 10px; color: var(--muted); }
 .fb-edit-assignee { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fff; font-size: 12.5px; color: var(--navy); }
-.fb-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--navy); font-weight: 600; cursor: pointer; }
-.fb-switch input { width: 16px; height: 16px; }
+.fb-check-row { display: inline-flex; align-items: center; justify-content: flex-start; gap: 8px; width: fit-content; max-width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--navy); }
+.fb-field .fb-check-row input[type="checkbox"] { width: 16px; height: 16px; min-width: 0; flex: none; margin: 0; padding: 0; accent-color: var(--navy); }
 .fb-notice { padding: 10px 12px; border-radius: 9px; border: 1px solid rgba(207,170,85,.5); background: rgba(232,201,122,.14); color: #a1752c; font-size: 11.5px; line-height: 1.7; margin-bottom: 12px; }
 .fb-edit-assignee > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -912,6 +912,7 @@ export async function mount(root, ctx) {
         type: item.type,
         severity: item.severity,
         categoryId: item.categoryId || '',
+        originalCategoryId: item.categoryId || '',
         attachments: (item.attachments || []).map((url) => ({
           url,
           name: '已上传图片',
@@ -1204,12 +1205,34 @@ export async function mount(root, ctx) {
         toast('图片仍在上传，请稍候再提交', 'info');
         return;
       }
+      const button = event.currentTarget;
+      const categoryChanged = mode === 'edit' && (draft.categoryId || '') !== (draft.originalCategoryId || '');
+      let notify = false;
+      if (mode === 'new' || categoryChanged) {
+        let preview = null;
+        try {
+          preview = await api.get(`${BASE}/notify-preview`, { categoryId: draft.categoryId || '' });
+        } catch (error) {
+          preview = null;
+        }
+        if (preview?.available && preview.recipients > 0) {
+          const choice = await askNotify(
+            mode === 'edit' ? '发送分类变更通知' : '发送邮件通知',
+            mode === 'edit'
+              ? `修改分类后可能向新增的默认处理人发送邮件通知（最多 ${preview.recipients} 人），是否发送？`
+              : `提交后将向 ${preview.recipients} 位处理人发送邮件通知，是否发送？`,
+          );
+          if (choice === 'cancel') return;
+          notify = choice === 'send';
+        }
+      }
       const payload = {
         title,
         description: body,
         type: draft.type,
         severity: draft.severity,
         categoryId: draft.categoryId || '',
+        notify,
         attachments: draft.attachments.map((file) => file.url).filter(Boolean),
         attachmentThumbs: Object.fromEntries(
           draft.attachments
@@ -1217,7 +1240,7 @@ export async function mount(root, ctx) {
             .map((file) => [file.url, file.thumb]),
         ),
       };
-      event.currentTarget.disabled = true;
+      button.disabled = true;
       try {
         if (mode === 'edit') {
           const result = await api.put(`${BASE}/me/feedback?id=${encodeURIComponent(draft.id)}`, payload);
@@ -1235,7 +1258,7 @@ export async function mount(root, ctx) {
         draft = null;
       } catch (error) {
         toast(error.message || '提交失败，请稍后重试', 'error');
-        event.currentTarget.disabled = false;
+        button.disabled = false;
       }
     });
   }
@@ -1843,8 +1866,15 @@ export async function mount(root, ctx) {
         toast('请先选择要流转到的状态', 'error');
         return;
       }
+      let notify = false;
+      if ((status === 'resolved' || status === 'rejected') && item.authorNotify) {
+        const label = STATUS_LABELS[status] || status;
+        const choice = await askNotify('发送结论通知', `状态将变更为「${label}」，是否向提交人发送邮件通知？`);
+        if (choice === 'cancel') return;
+        notify = choice === 'send';
+      }
       try {
-        await api.put(`${BASE}/admin/status?id=${encodeURIComponent(item.id)}`, { status, note });
+        await api.put(`${BASE}/admin/status?id=${encodeURIComponent(item.id)}`, { status, note, notify });
         toast('状态已更新', 'success');
         if (admin.mode === 'detail') openAdminDetail(item.id);
         else loadAdminList({ keep: true });
@@ -1869,8 +1899,22 @@ export async function mount(root, ctx) {
         title: '指派处理人（可多选）',
         initial: item.assignees || [],
         onConfirm: async (people) => {
+          const oldIds = (item.assignees || []).map((person) => String(person.id));
+          const newIds = people.map((person) => String(person.id));
+          const selfId = String(user?.id || '');
+          const added = people.filter((person) => !oldIds.includes(String(person.id)) && String(person.id) !== selfId);
+          const removed = (item.assignees || []).filter((person) => !newIds.includes(String(person.id)) && String(person.id) !== selfId);
+          let notify = false;
+          if (added.length || removed.length) {
+            const parts = [];
+            if (added.length) parts.push(`新增 ${added.length} 人`);
+            if (removed.length) parts.push(`移除 ${removed.length} 人`);
+            const choice = await askNotify('处理人变动通知', `处理人将发生变动（${parts.join('、')}），是否发送邮件通知相关成员？`);
+            if (choice === 'cancel') return;
+            notify = choice === 'send';
+          }
           try {
-            await api.put(`${BASE}/admin/assignee?id=${encodeURIComponent(item.id)}`, { assignees: people });
+            await api.put(`${BASE}/admin/assignee?id=${encodeURIComponent(item.id)}`, { assignees: people, notify });
             toast('处理人已更新', 'success');
             openAdminDetail(item.id);
           } catch (error) {
@@ -1911,8 +1955,9 @@ export async function mount(root, ctx) {
     </div>
   `;
 
-  /** 在弹窗里绑定可多选的默认处理人，返回可读取当前选择的 getter。 */
+  /** 绑定可多选的成员选择器（弹窗或页面容器均可），返回可读取当前选择的 getter。 */
   function bindAssigneePicker(modal, initial) {
+    const root = modal?.bodyEl || modal;
     let people = (initial || [])
       .map((person) => ({
         id: String(person.id),
@@ -1920,14 +1965,14 @@ export async function mount(root, ctx) {
         email: person.email || '',
       }))
       .filter((person) => person.id);
-    const label = modal.bodyEl.querySelector('[data-assignee-label]');
+    const label = root.querySelector('[data-assignee-label]');
     const paint = () => {
       label.textContent = people.length ? people.map((person) => person.name).join('、') : '未设置';
     };
     paint();
-    modal.bodyEl.querySelector('[data-assignee-pick]')?.addEventListener('click', () => {
+    root.querySelector('[data-assignee-pick]')?.addEventListener('click', () => {
       pickUsers({
-        title: '选择默认处理人（可多选）',
+        title: '选择成员（可多选）',
         initial: people,
         onConfirm: (selected) => {
           people = selected.map((person) => ({
@@ -1939,7 +1984,7 @@ export async function mount(root, ctx) {
         },
       });
     });
-    modal.bodyEl.querySelector('[data-assignee-clear]')?.addEventListener('click', () => {
+    root.querySelector('[data-assignee-clear]')?.addEventListener('click', () => {
       people = [];
       paint();
     });
@@ -2160,41 +2205,42 @@ export async function mount(root, ctx) {
 
   function paintNotificationAdmin() {
     const data = notificationData || {};
-    let assignee = data.defaultAssignee?.email
-      ? {
-        id: data.defaultAssignee.id || '',
-        name: data.defaultAssignee.name || data.defaultAssignee.email,
-        email: data.defaultAssignee.email,
-      }
-      : null;
+    const initialAssignees = Array.isArray(data.defaultAssignees) ? data.defaultAssignees : [];
     view.innerHTML = `
       <div class="fb-panel">
         <div class="fb-panel-head">
           <div>
             <h2>邮件通知</h2>
-            <p>新反馈、处理人变动以及给出结论时会自动发送邮件提醒。正文为纯文本模板，换行会保留。</p>
+            <p>新反馈、处理人变动以及给出结论时会发送邮件提醒。发送前会先询问操作人是否发送；正文为纯文本模板，换行会保留。</p>
           </div>
         </div>
         ${data.mailEnabled ? '' : '<div class="fb-notice">宿主邮件服务未启用（MAIL_ENABLED=0）或 SMTP 配置不完整，保存设置后也不会实际发信。</div>'}
         <div class="fb-form">
-          <div class="fb-field is-wide"><span>邮件提醒</span>
-            <label class="fb-switch"><input type="checkbox" data-notify-enabled ${data.enabled ? 'checked' : ''}> 启用邮件提醒</label>
+          <div class="fb-field">
+            <span>邮件提醒</span>
+            <label class="fb-check-row"><input type="checkbox" data-notify-enabled ${data.enabled ? 'checked' : ''}><strong>启用邮件提醒</strong></label>
+            <small>关闭后所有事件都不再发送邮件。</small>
           </div>
-          <div class="fb-field is-wide"><span>默认处理人（分类未配置默认处理人时通知该成员来指派）</span>
+          <label class="fb-field">
+            <span>每位用户单日通知上限</span>
+            <input type="number" data-notify-limit min="1" max="1000" value="${Number(data.dailyLimit) || 10}">
+            <small>同一邮箱每天最多收到的通知邮件数（1–1000）。</small>
+          </label>
+          <div class="fb-field is-wide"><span>默认处理人（可多选）</span>
             <div class="fb-edit-assignee">
-              <span data-notify-assignee></span>
-              <button type="button" class="btn btn-ghost btn-sm" data-notify-pick>选择成员</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-notify-clear>清除</button>
+              <span data-assignee-label></span>
+              <button type="button" class="btn btn-ghost btn-sm" data-assignee-pick>选择成员</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-assignee-clear>清除</button>
             </div>
-            <small>${data.adminEmail ? `未设置时兜底发送到管理员邮箱 ${esc(data.adminEmail)}` : '未设置且无管理员邮箱时不会通知默认处理人'}</small>
+            <small>分类未配置默认处理人时通知这些成员来指派；都未设置时兜底发到管理员邮箱${data.adminEmail ? ` ${esc(data.adminEmail)}` : ''}。</small>
           </div>
           <label class="fb-field is-wide"><span>邮件主题模板</span>
             <input data-notify-subject maxlength="240" value="${esc(data.subjectTemplate || '')}">
           </label>
-          <label class="fb-field is-wide"><span>邮件正文模板</span>
-            <textarea data-notify-body style="min-height:220px">${esc(data.bodyTemplate || '')}</textarea>
+          <div class="fb-field is-wide"><span>邮件正文模板</span>
+            <textarea data-notify-body maxlength="20000" style="min-height:220px">${esc(data.bodyTemplate || '')}</textarea>
             <small>可用变量：{title} {id} {author} {category} {type} {severity} {status} {assignees} {url} {recipient} {message} {siteName}</small>
-          </label>
+          </div>
         </div>
         <div class="fb-form-actions">
           <button class="btn btn-ghost" data-notify-test>发送测试邮件</button>
@@ -2202,32 +2248,21 @@ export async function mount(root, ctx) {
         </div>
       </div>
     `;
-    const label = view.querySelector('[data-notify-assignee]');
-    const paintAssignee = () => {
-      label.textContent = assignee ? `${assignee.name} · ${assignee.email}` : '未设置';
-    };
-    paintAssignee();
-    view.querySelector('[data-notify-pick]')?.addEventListener('click', () => {
-      pickSingleUser('选择默认处理人', (person) => {
-        const email = (person.email || '').trim();
-        if (!email) {
-          toast('所选成员没有邮箱，无法接收通知', 'error');
-          return;
-        }
-        assignee = { id: person.id, name: person.name || person.id, email };
-        paintAssignee();
-      });
-    });
-    view.querySelector('[data-notify-clear]')?.addEventListener('click', () => {
-      assignee = null;
-      paintAssignee();
-    });
+    const picker = bindAssigneePicker(view, initialAssignees);
     view.querySelector('[data-notify-save]')?.addEventListener('click', async () => {
+      const limitInput = view.querySelector('[data-notify-limit]');
+      const dailyLimit = Number(limitInput?.value);
+      if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 1000) {
+        toast('每日通知上限需为 1–1000 的整数', 'error');
+        limitInput?.focus();
+        return;
+      }
       const payload = {
         enabled: Boolean(view.querySelector('[data-notify-enabled]')?.checked),
+        dailyLimit,
+        defaultAssignees: picker.get(),
         subjectTemplate: view.querySelector('[data-notify-subject]')?.value || '',
         bodyTemplate: view.querySelector('[data-notify-body]')?.value || '',
-        defaultAssignee: assignee || {},
       };
       try {
         const saved = await api.post(`${BASE}/admin/notifications`, payload);
@@ -2400,7 +2435,24 @@ export async function mount(root, ctx) {
 
   // ---------------------------------------------------------------- 弹窗
 
-  function openModal({ title, body, actions = [] }) {
+  /** 发送通知前询问操作人：发送 / 不发送 / 取消操作。 */
+  function askNotify(title, message) {
+    return new Promise((resolve) => {
+      let result = 'cancel';
+      openModal({
+        title,
+        body: `<p class="fb-note" style="font-size:12.5px;line-height:1.9;margin:0">${esc(message)}</p>`,
+        actions: [
+          { label: '取消操作', className: 'btn-ghost', onClick: () => { result = 'cancel'; } },
+          { label: '不发送通知', className: 'btn-ghost', onClick: () => { result = 'skip'; } },
+          { label: '发送通知', className: 'btn-primary', onClick: () => { result = 'send'; } },
+        ],
+        onClose: () => resolve(result),
+      });
+    });
+  }
+
+  function openModal({ title, body, actions = [], onClose }) {
     const overlay = document.createElement('div');
     overlay.className = 'fb-overlay';
     overlay.innerHTML = `
@@ -2410,9 +2462,13 @@ export async function mount(root, ctx) {
         ${actions.length ? '<div class="fb-dialog-actions"></div>' : ''}
       </div>`;
     document.body.append(overlay);
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       document.removeEventListener('keydown', onKey);
       overlay.remove();
+      onClose?.();
     };
     const onKey = (event) => {
       if (event.key === 'Escape') close();

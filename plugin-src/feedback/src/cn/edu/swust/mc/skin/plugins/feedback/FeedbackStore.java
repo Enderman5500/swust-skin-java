@@ -71,6 +71,34 @@ final class FeedbackStore {
         write("notifications.json", value);
     }
 
+    /** 按收件人统计当日已发送的通知数；超过上限返回 false。 */
+    synchronized boolean consumeNotificationQuota(String email, int dailyLimit) {
+        if (dailyLimit <= 0) return true;
+        String normalized = email == null ? "" : email.trim().toLowerCase();
+        if (normalized.isEmpty()) return false;
+        String day = java.time.LocalDate.now().toString();
+        Map<String, Object> counts = read(dataDir.resolve("notification-counts.json"),
+                new TypeReference<Map<String, Object>>() {
+                }, new LinkedHashMap<>());
+        counts.keySet().removeIf(key -> !key.startsWith(day + "|"));
+        String key = day + "|" + normalized;
+        int used = 0;
+        Object raw = counts.get(key);
+        if (raw instanceof Number number) {
+            used = number.intValue();
+        } else if (raw != null) {
+            try {
+                used = Integer.parseInt(String.valueOf(raw).trim());
+            } catch (NumberFormatException ignored) {
+                used = 0;
+            }
+        }
+        if (used >= dailyLimit) return false;
+        counts.put(key, used + 1);
+        write("notification-counts.json", counts);
+        return true;
+    }
+
     /** 附件以数据库为主数据，文件目录只做读取缓存，避免部署环境目录不可写导致上传失败。 */
     synchronized void saveAttachment(String name, byte[] data) {
         if (!validAttachmentName(name)) throw Web.badRequest("附件名不合法");

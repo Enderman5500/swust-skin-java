@@ -26,6 +26,8 @@ import java.util.regex.Pattern;
 final class FeedbackNotifier {
 
     private static final Pattern EMAIL = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    private static final int DEFAULT_DAILY_LIMIT = 10;
+    private static final int MAX_DAILY_LIMIT = 1000;
     private static final String DEFAULT_SUBJECT = "【{siteName}】问题反馈提醒：{title}";
     private static final String DEFAULT_BODY = """
             你好，{recipient}：
@@ -94,7 +96,9 @@ final class FeedbackNotifier {
         result.put("subjectTemplate", subject.isEmpty() ? DEFAULT_SUBJECT : subject);
         String body = str(stored.get("bodyTemplate"));
         result.put("bodyTemplate", body.isBlank() ? DEFAULT_BODY : body);
-        result.put("defaultAssignee", sanitizeAssignee(stored.get("defaultAssignee")));
+        result.put("defaultAssignees", sanitizeAssignees(
+                stored.get("defaultAssignees") != null ? stored.get("defaultAssignees") : stored.get("defaultAssignee")));
+        result.put("dailyLimit", dailyLimit(stored.get("dailyLimit")));
         return result;
     }
 
@@ -109,9 +113,41 @@ final class FeedbackNotifier {
         next.put("enabled", !body.containsKey("enabled") || truthy(body.get("enabled")));
         next.put("subjectTemplate", subject);
         next.put("bodyTemplate", bodyTemplate);
-        next.put("defaultAssignee", sanitizeAssignee(body.get("defaultAssignee")));
+        Object rawAssignees = body.containsKey("defaultAssignees")
+                ? body.get("defaultAssignees") : body.get("defaultAssignee");
+        next.put("defaultAssignees", sanitizeAssignees(rawAssignees));
+        next.put("dailyLimit", dailyLimit(body.get("dailyLimit")));
         store.writeNotifications(next);
         return settingsForAdmin();
+    }
+
+    /** 操作前预览：本次提交/通知预计会发给多少人。 */
+    Map<String, Object> previewRecipients(List<Map<String, Object>> categoryAssignees) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        int count = 0;
+        if (mailReady()) {
+            Map<String, Object> settings = settings();
+            if (truthy(settings.get("enabled"))) {
+                Set<String> emails = new LinkedHashSet<>();
+                for (Map<String, Object> assignee : categoryAssignees) {
+                    String email = trim(str(assignee.get("email")));
+                    if (validEmail(email)) emails.add(email.toLowerCase());
+                }
+                if (emails.isEmpty()) {
+                    for (Map<String, Object> person : sanitizeAssignees(settings.get("defaultAssignees"))) {
+                        String email = trim(str(person.get("email")));
+                        if (validEmail(email)) emails.add(email.toLowerCase());
+                    }
+                }
+                if (emails.isEmpty() && config != null && validEmail(config.adminEmail)) {
+                    emails.add(config.adminEmail.toLowerCase());
+                }
+                count = emails.size();
+            }
+        }
+        result.put("available", count > 0);
+        result.put("recipients", count);
+        return result;
     }
 
     /** 发送测试邮件给当前管理员，同步返回结果，方便在远程环境验证 SMTP。 */
@@ -160,11 +196,11 @@ final class FeedbackNotifier {
         if (!recipients.isEmpty()) {
             message = "你收到了一个新的问题反馈，请及时处理。";
         } else {
-            Map<String, Object> fallback = sanitizeAssignee(settings.get("defaultAssignee"));
-            String email = trim(str(fallback.get("email")));
-            if (validEmail(email)) {
-                recipients.put(email, str(fallback.get("name")));
-            } else if (config != null && validEmail(config.adminEmail)) {
+            for (Map<String, Object> person : sanitizeAssignees(settings.get("defaultAssignees"))) {
+                String email = trim(str(person.get("email")));
+                if (validEmail(email)) recipients.putIfAbsent(email, str(person.get("name")));
+            }
+            if (recipients.isEmpty() && config != null && validEmail(config.adminEmail)) {
                 recipients.put(config.adminEmail, "管理员");
             }
             message = "有新的问题反馈需要你指派处理人，请前往反馈管理页处理。";
@@ -206,11 +242,16 @@ final class FeedbackNotifier {
     private void sendAll(Map<String, Object> settings, Map<String, Object> doc,
                          Map<String, String> recipients, String message) {
         if (recipients.isEmpty()) return;
+        int limit = dailyLimit(settings.get("dailyLimit"));
         int count = 0;
         for (Map.Entry<String, String> entry : recipients.entrySet()) {
             if (count++ >= 20) break;
             String email = entry.getKey();
             String name = entry.getValue();
+            if (!store.consumeNotificationQuota(email, limit)) {
+                context.warn("用户 " + email + " 今日通知已达上限（" + limit + "），本次通知跳过");
+                continue;
+            }
             String subject = renderSubject(settings, doc, name, message);
             String html = renderBody(settings, doc, name, message);
             executor.submit(() -> {
@@ -325,6 +366,33 @@ final class FeedbackNotifier {
         result.put("name", name.isEmpty() ? email : name);
         result.put("email", email);
         return result;
+    }
+
+    private static List<Map<String, Object>> sanitizeAssignees(Object raw) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                Map<String, Object> person = sanitizeAssignee(item);
+                if (person.isEmpty()) continue;
+                String email = str(person.get("email"));
+                if (seen.add(email)) result.add(person);
+            }
+        } else {
+            Map<String, Object> person = sanitizeAssignee(raw);
+            if (!person.isEmpty()) result.add(person);
+        }
+        return result;
+    }
+
+    private static int dailyLimit(Object raw) {
+        if (raw == null) return DEFAULT_DAILY_LIMIT;
+        try {
+            int value = Integer.parseInt(String.valueOf(raw).trim());
+            return Math.max(1, Math.min(MAX_DAILY_LIMIT, value));
+        } catch (NumberFormatException e) {
+            return DEFAULT_DAILY_LIMIT;
+        }
     }
 
     private static boolean validEmail(String value) {

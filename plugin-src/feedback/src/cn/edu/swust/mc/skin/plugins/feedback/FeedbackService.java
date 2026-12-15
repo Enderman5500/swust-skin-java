@@ -107,7 +107,7 @@ final class FeedbackService {
         List<Map<String, Object>> rows = store.feedbacks();
         rows.add(doc);
         store.writeFeedbacks(rows);
-        notifier.onSubmit(doc, categoryAssignees(category));
+        if (notifyFlag(body)) notifier.onSubmit(doc, categoryAssignees(category));
         return view(doc, user.id, false);
     }
 
@@ -124,6 +124,21 @@ final class FeedbackService {
     synchronized Map<String, Object> myStats(AuthUser user) {
         sweep(System.currentTimeMillis());
         return stats(user.id);
+    }
+
+    /** 提交通知预览：按所选分类估算本次会发送的邮件人数，不暴露具体邮箱。 */
+    synchronized Map<String, Object> notifyPreview(String categoryId) {
+        List<Map<String, Object>> defaults = new ArrayList<>();
+        String id = trim(text(categoryId));
+        if (!id.isEmpty()) {
+            for (Map<String, Object> category : store.categories()) {
+                if (id.equals(str(category.get("id")))) {
+                    defaults = categoryAssignees(category);
+                    break;
+                }
+            }
+        }
+        return notifier.previewRecipients(defaults);
     }
 
     synchronized Map<String, Object> update(AuthUser user, String id, Map<String, Object> body) {
@@ -153,7 +168,7 @@ final class FeedbackService {
             addedAssignees = applyCategoryDefaultAssignee(doc, category, now);
         }
         persist(doc);
-        if (!addedAssignees.isEmpty()) {
+        if (!addedAssignees.isEmpty() && notifyFlag(body)) {
             notifier.onAssigneesChanged(doc, addedAssignees, List.of(), user.id);
         }
         return view(doc, user.id, false);
@@ -232,14 +247,15 @@ final class FeedbackService {
         return view(doc, null, true);
     }
 
-    synchronized Map<String, Object> adminStatus(AuthUser operator, String id, String status, String note) {
+    synchronized Map<String, Object> adminStatus(AuthUser operator, String id, String status, String note,
+                                                 boolean notify) {
         Map<String, Object> doc = find(id);
         long now = System.currentTimeMillis();
         String target = statusOf(status, true);
         claim(doc, operator, now);
         changeStatus(doc, target, operator, note, now);
         persist(doc);
-        if (RESOLVED.equals(target) || REJECTED.equals(target)) {
+        if (notify && (RESOLVED.equals(target) || REJECTED.equals(target))) {
             notifier.onConcluded(doc, target);
         }
         return view(doc, null, true);
@@ -258,7 +274,8 @@ final class FeedbackService {
         return view(doc, null, true);
     }
 
-    synchronized Map<String, Object> adminAssign(AuthUser operator, String id, List<Map<String, String>> requested) {
+    synchronized Map<String, Object> adminAssign(AuthUser operator, String id, List<Map<String, String>> requested,
+                                                 boolean notify) {
         Map<String, Object> doc = find(id);
         List<Map<String, Object>> next = normalizeAssignees(requested);
         if (next.size() > MAX_ASSIGNEE_COUNT) {
@@ -290,7 +307,7 @@ final class FeedbackService {
         for (Map<String, Object> item : previous) {
             if (!nextIds.contains(str(item.get("id")))) removed.add(item);
         }
-        notifier.onAssigneesChanged(doc, added, removed, operator.id);
+        if (notify) notifier.onAssigneesChanged(doc, added, removed, operator.id);
         return view(doc, null, true);
     }
 
@@ -668,6 +685,7 @@ final class FeedbackService {
         view.put("owned", owned);
         view.put("canEdit", owned && isOpen(status));
         view.put("canArchive", owned && isConcluded(status));
+        if (admin) view.put("authorNotify", !cleanEmail(doc.get("authorEmail")).isEmpty());
         view.put("autoArchiveAt", autoArchiveAt);
         view.put("autoArchiveAtLabel", autoArchiveAt == null ? "" : formatTime(autoArchiveAt));
         return view;
@@ -1080,6 +1098,14 @@ final class FeedbackService {
     private static boolean truthy(Object value) {
         if (value instanceof Boolean bool) return bool;
         return value != null && Boolean.parseBoolean(String.valueOf(value));
+    }
+
+    private static boolean notifyFlag(Map<String, Object> body) {
+        if (body == null || !body.containsKey("notify")) return true;
+        Object value = body.get("notify");
+        if (value instanceof Boolean bool) return bool;
+        String raw = text(value).trim();
+        return !("false".equalsIgnoreCase(raw) || "0".equals(raw) || "no".equalsIgnoreCase(raw));
     }
 
     private static String str(Object value) {

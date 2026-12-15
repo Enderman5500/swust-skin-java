@@ -49,6 +49,10 @@ public final class FeedbackPlugin implements SkinPlugin {
             result.put("records", service.userCategories());
             return result;
         });
+        ctx.registerRoute("GET", "/notify-preview", request -> {
+            requireUser(request);
+            return service.notifyPreview(request.query("categoryId"));
+        });
         ctx.registerRoute("GET", "/me/stats", request ->
                 service.myStats(requireUser(request)));
         ctx.registerRoute("GET", "/me/feedback", request ->
@@ -116,13 +120,15 @@ public final class FeedbackPlugin implements SkinPlugin {
         ctx.registerAdminRoute("PUT", "/admin/status", request -> {
             Map<String, Object> body = request.json();
             return service.adminStatus(operator(request), feedbackId(request),
-                    text(body.get("status")), text(body.get("note")));
+                    text(body.get("status")), text(body.get("note")), notifyFlag(body));
         });
         ctx.registerAdminRoute("POST", "/admin/archive", request ->
                 service.adminArchive(operator(request), feedbackId(request)));
-        ctx.registerAdminRoute("PUT", "/admin/assignee", request ->
-                service.adminAssign(operator(request), feedbackId(request),
-                        assigneeInput(request.json())));
+        ctx.registerAdminRoute("PUT", "/admin/assignee", request -> {
+            Map<String, Object> body = request.json();
+            return service.adminAssign(operator(request), feedbackId(request),
+                    assigneeInput(body), notifyFlag(body));
+        });
         ctx.registerAdminRoute("PUT", "/admin/severity", request -> service.adminSeverity(
                 operator(request), feedbackId(request), text(request.json().get("severity"))));
         ctx.registerAdminRoute("DELETE", "/admin/feedback", request -> {
@@ -245,6 +251,15 @@ public final class FeedbackPlugin implements SkinPlugin {
         if (raw == null) return false;
         String value = raw.trim();
         return "true".equalsIgnoreCase(value) || "1".equals(value);
+    }
+
+    /** 请求体里的 notify 开关；缺省视为发送（保持接口兼容）。 */
+    private static boolean notifyFlag(Map<String, Object> body) {
+        if (body == null || !body.containsKey("notify")) return true;
+        Object value = body.get("notify");
+        if (value instanceof Boolean bool) return bool;
+        String raw = text(value).trim();
+        return !("false".equalsIgnoreCase(raw) || "0".equals(raw) || "no".equalsIgnoreCase(raw));
     }
 
     private static Long time(String raw) {
