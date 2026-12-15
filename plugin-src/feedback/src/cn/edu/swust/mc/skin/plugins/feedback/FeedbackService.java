@@ -107,7 +107,7 @@ final class FeedbackService {
         List<Map<String, Object>> rows = store.feedbacks();
         rows.add(doc);
         store.writeFeedbacks(rows);
-        if (notifyFlag(body)) notifier.onSubmit(doc, categoryAssignees(category));
+        if (notifyFlag(body)) notifier.onSubmit(doc, categoryAssignees(category), user.id);
         return view(doc, user.id, false);
     }
 
@@ -127,7 +127,7 @@ final class FeedbackService {
     }
 
     /** 提交通知预览：按所选分类估算本次会发送的邮件人数，不暴露具体邮箱。 */
-    synchronized Map<String, Object> notifyPreview(String categoryId) {
+    synchronized Map<String, Object> notifyPreview(String categoryId, String actorId) {
         List<Map<String, Object>> defaults = new ArrayList<>();
         String id = trim(text(categoryId));
         if (!id.isEmpty()) {
@@ -138,7 +138,11 @@ final class FeedbackService {
                 }
             }
         }
-        return notifier.previewRecipients(defaults);
+        return notifier.previewRecipients(defaults, actorId);
+    }
+
+    synchronized Map<String, Object> notifySendQuota(AuthUser user) {
+        return notifier.sendQuota(user.id);
     }
 
     synchronized Map<String, Object> update(AuthUser user, String id, Map<String, Object> body) {
@@ -256,7 +260,7 @@ final class FeedbackService {
         changeStatus(doc, target, operator, note, now);
         persist(doc);
         if (notify && (RESOLVED.equals(target) || REJECTED.equals(target))) {
-            notifier.onConcluded(doc, target);
+            notifier.onConcluded(doc, target, operator.id);
         }
         return view(doc, null, true);
     }

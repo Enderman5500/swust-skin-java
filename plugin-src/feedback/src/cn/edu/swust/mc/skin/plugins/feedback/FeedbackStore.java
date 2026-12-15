@@ -77,26 +77,60 @@ final class FeedbackStore {
         String normalized = email == null ? "" : email.trim().toLowerCase();
         if (normalized.isEmpty()) return false;
         String day = java.time.LocalDate.now().toString();
+        Map<String, Object> counts = readNotificationCounts(day);
+        String key = day + "|" + normalized;
+        int used = countValue(counts.get(key));
+        if (used >= dailyLimit) return false;
+        counts.put(key, used + 1);
+        writeNotificationCounts(counts);
+        return true;
+    }
+
+    /** 按确认发送通知的用户统计当日发送次数；超过上限返回 false。 */
+    synchronized boolean consumeSendQuota(String userId, int dailySendLimit) {
+        if (dailySendLimit <= 0) return true;
+        String normalized = userId == null ? "" : userId.trim();
+        if (normalized.isEmpty()) return false;
+        String day = java.time.LocalDate.now().toString();
+        Map<String, Object> counts = readNotificationCounts(day);
+        String key = day + "|send|" + normalized;
+        int used = countValue(counts.get(key));
+        if (used >= dailySendLimit) return false;
+        counts.put(key, used + 1);
+        writeNotificationCounts(counts);
+        return true;
+    }
+
+    synchronized int sendQuotaRemaining(String userId, int dailySendLimit) {
+        if (dailySendLimit <= 0) return Integer.MAX_VALUE;
+        String normalized = userId == null ? "" : userId.trim();
+        if (normalized.isEmpty()) return 0;
+        String day = java.time.LocalDate.now().toString();
+        Map<String, Object> counts = readNotificationCounts(day);
+        int used = countValue(counts.get(day + "|send|" + normalized));
+        return Math.max(0, dailySendLimit - used);
+    }
+
+    private Map<String, Object> readNotificationCounts(String day) {
         Map<String, Object> counts = read(dataDir.resolve("notification-counts.json"),
                 new TypeReference<Map<String, Object>>() {
                 }, new LinkedHashMap<>());
         counts.keySet().removeIf(key -> !key.startsWith(day + "|"));
-        String key = day + "|" + normalized;
-        int used = 0;
-        Object raw = counts.get(key);
-        if (raw instanceof Number number) {
-            used = number.intValue();
-        } else if (raw != null) {
-            try {
-                used = Integer.parseInt(String.valueOf(raw).trim());
-            } catch (NumberFormatException ignored) {
-                used = 0;
-            }
-        }
-        if (used >= dailyLimit) return false;
-        counts.put(key, used + 1);
+        return counts;
+    }
+
+    private void writeNotificationCounts(Map<String, Object> counts) {
         write("notification-counts.json", counts);
-        return true;
+    }
+
+    private static int countValue(Object raw) {
+        if (raw instanceof Number number) return number.intValue();
+        if (raw == null) return 0;
+        try {
+            return Integer.parseInt(String.valueOf(raw).trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** 附件以数据库为主数据，文件目录只做读取缓存，避免部署环境目录不可写导致上传失败。 */

@@ -50,9 +50,11 @@ public final class FeedbackPlugin implements SkinPlugin {
             return result;
         });
         ctx.registerRoute("GET", "/notify-preview", request -> {
-            requireUser(request);
-            return service.notifyPreview(request.query("categoryId"));
+            AuthUser user = requireUser(request);
+            return service.notifyPreview(request.query("categoryId"), user.id);
         });
+        ctx.registerRoute("GET", "/notify-send-quota", request ->
+                service.notifySendQuota(requireUser(request)));
         ctx.registerRoute("GET", "/me/stats", request ->
                 service.myStats(requireUser(request)));
         ctx.registerRoute("GET", "/me/feedback", request ->

@@ -98,7 +98,11 @@ final class FeedbackNotifier {
         result.put("bodyTemplate", body.isBlank() ? DEFAULT_BODY : body);
         result.put("defaultAssignees", sanitizeAssignees(
                 stored.get("defaultAssignees") != null ? stored.get("defaultAssignees") : stored.get("defaultAssignee")));
-        result.put("dailyLimit", dailyLimit(stored.get("dailyLimit")));
+        int legacyLimit = dailyLimit(stored.get("dailyLimit"));
+        result.put("receiveLimit", stored.containsKey("receiveLimit")
+                ? dailyLimit(stored.get("receiveLimit")) : legacyLimit);
+        result.put("sendLimit", stored.containsKey("sendLimit")
+                ? dailyLimit(stored.get("sendLimit")) : legacyLimit);
         return result;
     }
 
@@ -116,15 +120,21 @@ final class FeedbackNotifier {
         Object rawAssignees = body.containsKey("defaultAssignees")
                 ? body.get("defaultAssignees") : body.get("defaultAssignee");
         next.put("defaultAssignees", sanitizeAssignees(rawAssignees));
-        next.put("dailyLimit", dailyLimit(body.get("dailyLimit")));
+        int legacyLimit = dailyLimit(body.get("dailyLimit"));
+        next.put("receiveLimit", body.containsKey("receiveLimit")
+                ? dailyLimit(body.get("receiveLimit")) : legacyLimit);
+        next.put("sendLimit", body.containsKey("sendLimit")
+                ? dailyLimit(body.get("sendLimit")) : legacyLimit);
         store.writeNotifications(next);
         return settingsForAdmin();
     }
 
-    /** 操作前预览：本次提交/通知预计会发给多少人。 */
-    Map<String, Object> previewRecipients(List<Map<String, Object>> categoryAssignees) {
+    /** 操作前预览：本次提交/通知预计会发给多少人，以及操作人今日是否还有发送额度。 */
+    Map<String, Object> previewRecipients(List<Map<String, Object>> categoryAssignees, String actorId) {
         Map<String, Object> result = new LinkedHashMap<>();
         int count = 0;
+        boolean sendAllowed = false;
+        int sendRemaining = 0;
         if (mailReady()) {
             Map<String, Object> settings = settings();
             if (truthy(settings.get("enabled"))) {
@@ -143,10 +153,29 @@ final class FeedbackNotifier {
                     emails.add(config.adminEmail.toLowerCase());
                 }
                 count = emails.size();
+                if (count > 0) {
+                    int limit = dailyLimit(settings.get("sendLimit"));
+                    sendRemaining = store.sendQuotaRemaining(actorId, limit);
+                    sendAllowed = sendRemaining > 0;
+                }
             }
         }
         result.put("available", count > 0);
         result.put("recipients", count);
+        result.put("sendAllowed", sendAllowed);
+        result.put("sendRemaining", sendRemaining);
+        return result;
+    }
+
+    /** 当前用户今日剩余的通知发送次数。 */
+    Map<String, Object> sendQuota(String userId) {
+        Map<String, Object> settings = settings();
+        int limit = dailyLimit(settings.get("sendLimit"));
+        int remaining = store.sendQuotaRemaining(userId, limit);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("limit", limit);
+        result.put("remaining", remaining);
+        result.put("allowed", remaining > 0);
         return result;
     }
 
@@ -182,7 +211,7 @@ final class FeedbackNotifier {
     // ------------------------------------------------------------------ 事件
 
     /** 新反馈：优先发给分类默认处理人；没有则发给通知设置里的默认处理人负责指派。 */
-    void onSubmit(Map<String, Object> doc, List<Map<String, Object>> categoryAssignees) {
+    void onSubmit(Map<String, Object> doc, List<Map<String, Object>> categoryAssignees, String actorId) {
         if (!mailReady()) return;
         Map<String, Object> settings = settings();
         if (!truthy(settings.get("enabled"))) return;
@@ -205,6 +234,7 @@ final class FeedbackNotifier {
             }
             message = "有新的问题反馈需要你指派处理人，请前往反馈管理页处理。";
         }
+        if (recipients.isEmpty() || !allowSend(settings, actorId)) return;
         sendAll(settings, doc, recipients, message);
     }
 
@@ -216,6 +246,8 @@ final class FeedbackNotifier {
         if (!truthy(settings.get("enabled"))) return;
         Map<String, String> addedRecipients = recipients(added, actorId);
         Map<String, String> removedRecipients = recipients(removed, actorId);
+        if (addedRecipients.isEmpty() && removedRecipients.isEmpty()) return;
+        if (!allowSend(settings, actorId)) return;
         if (!addedRecipients.isEmpty()) {
             sendAll(settings, doc, addedRecipients, "你被指派为以下反馈的处理人。");
         }
@@ -225,7 +257,7 @@ final class FeedbackNotifier {
     }
 
     /** 管理员给出结论（已解决 / 不予处理）时通知提交人。 */
-    void onConcluded(Map<String, Object> doc, String status) {
+    void onConcluded(Map<String, Object> doc, String status, String actorId) {
         if (!mailReady()) return;
         Map<String, Object> settings = settings();
         if (!truthy(settings.get("enabled"))) return;
@@ -234,7 +266,16 @@ final class FeedbackNotifier {
         String label = STATUS_LABELS.getOrDefault(status, status);
         Map<String, String> recipients = new LinkedHashMap<>();
         recipients.put(email, str(doc.get("authorName")));
+        if (!allowSend(settings, actorId)) return;
         sendAll(settings, doc, recipients, "你的反馈已被标记为「" + label + "」。");
+    }
+
+    /** 消耗操作人的一次“确认发送通知”额度。 */
+    private boolean allowSend(Map<String, Object> settings, String actorId) {
+        int limit = dailyLimit(settings.get("sendLimit"));
+        if (store.consumeSendQuota(actorId, limit)) return true;
+        context.warn("用户 " + actorId + " 今日发送通知次数已达上限（" + limit + "），本次通知跳过");
+        return false;
     }
 
     // ------------------------------------------------------------------ 发送
@@ -242,7 +283,7 @@ final class FeedbackNotifier {
     private void sendAll(Map<String, Object> settings, Map<String, Object> doc,
                          Map<String, String> recipients, String message) {
         if (recipients.isEmpty()) return;
-        int limit = dailyLimit(settings.get("dailyLimit"));
+        int limit = dailyLimit(settings.get("receiveLimit"));
         int count = 0;
         for (Map.Entry<String, String> entry : recipients.entrySet()) {
             if (count++ >= 20) break;

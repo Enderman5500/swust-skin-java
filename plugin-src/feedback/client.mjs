@@ -1216,14 +1216,19 @@ export async function mount(root, ctx) {
           preview = null;
         }
         if (preview?.available && preview.recipients > 0) {
-          const choice = await askNotify(
-            mode === 'edit' ? '发送分类变更通知' : '发送邮件通知',
-            mode === 'edit'
-              ? `修改分类后可能向新增的默认处理人发送邮件通知（最多 ${preview.recipients} 人），是否发送？`
-              : `提交后将向 ${preview.recipients} 位处理人发送邮件通知，是否发送？`,
-          );
-          if (choice === 'cancel') return;
-          notify = choice === 'send';
+          if (preview.sendAllowed === false) {
+            toast('今日发送通知次数已达上限，本次将不发送邮件通知', 'info');
+            notify = false;
+          } else {
+            const choice = await askNotify(
+              mode === 'edit' ? '发送分类变更通知' : '发送邮件通知',
+              mode === 'edit'
+                ? `修改分类后可能向新增的默认处理人发送邮件通知（最多 ${preview.recipients} 人），是否发送？`
+                : `提交后将向 ${preview.recipients} 位处理人发送邮件通知，是否发送？`,
+            );
+            if (choice === 'cancel') return;
+            notify = choice === 'send';
+          }
         }
       }
       const payload = {
@@ -1868,10 +1873,15 @@ export async function mount(root, ctx) {
       }
       let notify = false;
       if ((status === 'resolved' || status === 'rejected') && item.authorNotify) {
-        const label = STATUS_LABELS[status] || status;
-        const choice = await askNotify('发送结论通知', `状态将变更为「${label}」，是否向提交人发送邮件通知？`);
-        if (choice === 'cancel') return;
-        notify = choice === 'send';
+        const quota = await api.get(`${BASE}/notify-send-quota`).catch(() => null);
+        if (quota && quota.allowed === false) {
+          toast('今日发送通知次数已达上限，本次将不发送邮件通知', 'info');
+        } else {
+          const label = STATUS_LABELS[status] || status;
+          const choice = await askNotify('发送结论通知', `状态将变更为「${label}」，是否向提交人发送邮件通知？`);
+          if (choice === 'cancel') return;
+          notify = choice === 'send';
+        }
       }
       try {
         await api.put(`${BASE}/admin/status?id=${encodeURIComponent(item.id)}`, { status, note, notify });
@@ -1906,12 +1916,17 @@ export async function mount(root, ctx) {
           const removed = (item.assignees || []).filter((person) => !newIds.includes(String(person.id)) && String(person.id) !== selfId);
           let notify = false;
           if (added.length || removed.length) {
-            const parts = [];
-            if (added.length) parts.push(`新增 ${added.length} 人`);
-            if (removed.length) parts.push(`移除 ${removed.length} 人`);
-            const choice = await askNotify('处理人变动通知', `处理人将发生变动（${parts.join('、')}），是否发送邮件通知相关成员？`);
-            if (choice === 'cancel') return;
-            notify = choice === 'send';
+            const quota = await api.get(`${BASE}/notify-send-quota`).catch(() => null);
+            if (quota && quota.allowed === false) {
+              toast('今日发送通知次数已达上限，本次将不发送邮件通知', 'info');
+            } else {
+              const parts = [];
+              if (added.length) parts.push(`新增 ${added.length} 人`);
+              if (removed.length) parts.push(`移除 ${removed.length} 人`);
+              const choice = await askNotify('处理人变动通知', `处理人将发生变动（${parts.join('、')}），是否发送邮件通知相关成员？`);
+              if (choice === 'cancel') return;
+              notify = choice === 'send';
+            }
           }
           try {
             await api.put(`${BASE}/admin/assignee?id=${encodeURIComponent(item.id)}`, { assignees: people, notify });
@@ -2216,15 +2231,20 @@ export async function mount(root, ctx) {
         </div>
         ${data.mailEnabled ? '' : '<div class="fb-notice">宿主邮件服务未启用（MAIL_ENABLED=0）或 SMTP 配置不完整，保存设置后也不会实际发信。</div>'}
         <div class="fb-form">
-          <div class="fb-field">
+          <div class="fb-field is-wide">
             <span>邮件提醒</span>
             <label class="fb-check-row"><input type="checkbox" data-notify-enabled ${data.enabled ? 'checked' : ''}><strong>启用邮件提醒</strong></label>
             <small>关闭后所有事件都不再发送邮件。</small>
           </div>
           <label class="fb-field">
-            <span>每位用户单日通知上限</span>
-            <input type="number" data-notify-limit min="1" max="1000" value="${Number(data.dailyLimit) || 10}">
+            <span>单日接收上限（按收件邮箱）</span>
+            <input type="number" data-notify-receive-limit min="1" max="1000" value="${Number(data.receiveLimit) || 10}">
             <small>同一邮箱每天最多收到的通知邮件数（1–1000）。</small>
+          </label>
+          <label class="fb-field">
+            <span>单日发送上限（按确认发送的用户）</span>
+            <input type="number" data-notify-send-limit min="1" max="1000" value="${Number(data.sendLimit) || 10}">
+            <small>同一用户每天最多确认发送通知的次数（1–1000）。</small>
           </label>
           <div class="fb-field is-wide"><span>默认处理人（可多选）</span>
             <div class="fb-edit-assignee">
@@ -2250,16 +2270,24 @@ export async function mount(root, ctx) {
     `;
     const picker = bindAssigneePicker(view, initialAssignees);
     view.querySelector('[data-notify-save]')?.addEventListener('click', async () => {
-      const limitInput = view.querySelector('[data-notify-limit]');
-      const dailyLimit = Number(limitInput?.value);
-      if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 1000) {
-        toast('每日通知上限需为 1–1000 的整数', 'error');
-        limitInput?.focus();
+      const receiveInput = view.querySelector('[data-notify-receive-limit]');
+      const sendInput = view.querySelector('[data-notify-send-limit]');
+      const receiveLimit = Number(receiveInput?.value);
+      const sendLimit = Number(sendInput?.value);
+      if (!Number.isInteger(receiveLimit) || receiveLimit < 1 || receiveLimit > 1000) {
+        toast('单日接收上限需为 1–1000 的整数', 'error');
+        receiveInput?.focus();
+        return;
+      }
+      if (!Number.isInteger(sendLimit) || sendLimit < 1 || sendLimit > 1000) {
+        toast('单日发送上限需为 1–1000 的整数', 'error');
+        sendInput?.focus();
         return;
       }
       const payload = {
         enabled: Boolean(view.querySelector('[data-notify-enabled]')?.checked),
-        dailyLimit,
+        receiveLimit,
+        sendLimit,
         defaultAssignees: picker.get(),
         subjectTemplate: view.querySelector('[data-notify-subject]')?.value || '',
         bodyTemplate: view.querySelector('[data-notify-body]')?.value || '',
