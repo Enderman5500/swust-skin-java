@@ -362,10 +362,12 @@ function renderDetail(main, ctx, servers, players, serverId) {
       <div class="panel-head"><div><p class="eyebrow">ONLINE NOW</p><h3>当前在线玩家</h3></div></div>
       <div class="mc-online-list">
         ${
-          server.players?.length
-            ? server.players
-                .map(
-                  (player) => `
+          !server.online
+            ? '<div class="empty-state compact"><p>服务器当前离线，暂无在线玩家。</p></div>'
+            : server.players?.length
+              ? server.players
+                  .map(
+                    (player) => `
               <div class="mc-online-row">
                 <strong>${ui.escapeHtml(player.name)}</strong>
                 ${player.afk ? '<span class="status-pill offline">挂机</span>' : '<span class="status-pill online">活跃</span>'}
@@ -374,9 +376,9 @@ function renderDetail(main, ctx, servers, players, serverId) {
                 })}</small>
               </div>
             `
-                )
-                .join('')
-            : '<div class="empty-state compact"><p>当前没有在线玩家上报。Ping 能判断服务器在线，但玩家列表需要游戏端心跳。</p></div>'
+                  )
+                  .join('')
+              : '<div class="empty-state compact"><p>当前没有在线玩家上报。Ping 能判断服务器在线，但玩家列表需要游戏端心跳。</p></div>'
         }
       </div>
     </div>
@@ -403,7 +405,7 @@ function renderDetail(main, ctx, servers, players, serverId) {
                     <td data-label="总在线">${formatDuration(player.totalMillis)}</td>
                     <td data-label="活跃">${formatDuration(player.activeMillis)}</td>
                     <td data-label="挂机">${formatDuration(player.afkMillis)}</td>
-                    <td data-label="最后在线">${player.lastSeenAt ? ui.timeAgo(player.lastSeenAt) : '—'}</td>
+                    <td data-label="最后在线">${server.online && (server.players || []).some((p) => String(p.uuid || '').toLowerCase().replace(/-/g, '') === String(player.uuid || '').toLowerCase().replace(/-/g, '') || (!p.uuid && String(p.name || '').toLowerCase() === String(player.name || '').toLowerCase())) ? '<span class="status-pill online"><span class="status-dot"></span>在线</span>' : (player.lastSeenAt ? ui.timeAgo(player.lastSeenAt) : '—')}</td>
                   </tr>
                 `
                   )

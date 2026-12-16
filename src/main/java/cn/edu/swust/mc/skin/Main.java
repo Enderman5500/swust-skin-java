@@ -109,6 +109,32 @@ public final class Main {
                 ctx.token = token;
                 ctx.session = Auth.loadSession(app.db, token);
                 ctx.user = ctx.session == null ? null : ctx.session.user;
+                // 启动器接入：允许用域账号的 Yggdrasil accessToken 作为 Bearer 令牌访问站点 API
+                // （活动插件、个人衣柜、角色换肤等）。令牌认证不使用 Cookie，因此无需 CSRF。
+                // 仅对启动器需要的业务 API 开放令牌认证；登录/账户/后台接口仍走网页会话，避免跳过二次验证流程。
+                boolean bearerAllowed = !path.startsWith("/api/auth/")
+                        && !path.startsWith("/api/account")
+                        && !path.startsWith("/api/admin/");
+                if (ctx.user == null && bearerAllowed) {
+                    String bearer = extractBearerToken(exchange);
+                    if (bearer != null) {
+                        try {
+                            Map<String, Object> tokenRow = app.yggdrasil.tokenInfo(bearer);
+                            if (tokenRow != null) {
+                                String userId = Authz.str(tokenRow.get("user_id"));
+                                Map<String, Object> userRow = app.db.one("SELECT * FROM users WHERE id = ?", userId);
+                                if (userRow != null && "ACTIVE".equals(Authz.str(userRow.get("status")))
+                                        && Authz.num(userRow.get("must_change_password")) == 0) {
+                                    ctx.user = Authz.authUser(app.db, userRow);
+                                    ctx.session = null;
+                                    ctx.bearerAuth = true;
+                                }
+                            }
+                        } catch (Exception ignored) {
+                            // 无效令牌按未登录处理，交给对应接口自行返回 401
+                        }
+                    }
+                }
             }
 
             if (ctx.apiKey == null && ctx.user != null && ctx.user.mustChangePassword
@@ -123,7 +149,7 @@ public final class Main {
             }
 
             boolean mutation = !"GET".equals(ctx.method) && !"HEAD".equals(ctx.method);
-            if (ctx.apiKey == null && ctx.user != null && mutation && path.startsWith("/api/")
+            if (ctx.apiKey == null && !ctx.bearerAuth && ctx.user != null && mutation && path.startsWith("/api/")
                     && !path.startsWith("/api/yggdrasil")
                     && !path.equals("/api/auth/login") && !path.equals("/api/auth/register")) {
                 Auth.assertCsrf(ctx);
@@ -208,12 +234,22 @@ public final class Main {
             String value = authorization.trim();
             if (value.regionMatches(true, 0, "Bearer ", 0, 7)) {
                 String token = value.substring(7).trim();
-                // 只有站点 API 密钥走 sk_ 认证；其他 Bearer（如 Yggdrasil 访问令牌）留给插件自行校验
+                // 只有站点 API 密钥走 sk_ 认证；其他 Bearer（如 Yggdrasil 访问令牌）走用户令牌认证
                 return token.startsWith("sk_") ? token : null;
             }
         }
         String header = exchange.getRequestHeaders().getFirst("X-API-Key");
         return header == null || header.isBlank() ? null : header.trim();
+    }
+
+    private static String extractBearerToken(HttpExchange exchange) {
+        String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+        if (authorization == null) return null;
+        String value = authorization.trim();
+        if (!value.regionMatches(true, 0, "Bearer ", 0, 7)) return null;
+        String token = value.substring(7).trim();
+        if (token.isEmpty() || token.startsWith("sk_")) return null;
+        return token;
     }
 
     private static boolean containsExtension(String path) {

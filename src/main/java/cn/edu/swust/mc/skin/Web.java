@@ -177,6 +177,8 @@ public final class Web {
         public Session session;
         public String token;
         public ApiKeys.AuthResult apiKey;
+        /** 通过 Yggdrasil accessToken（Authorization: Bearer）认证，而不是网页会话 Cookie。 */
+        public boolean bearerAuth;
 
         Ctx(App app, HttpExchange exchange, String path, Map<String, String> query) {
             this.app = app;

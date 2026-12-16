@@ -8,6 +8,9 @@ import {
 import { icon } from '../icons.js';
 import * as ui from '../ui.js';
 
+const NON_STUDENT_CLASS = '非本校/已毕业';
+const NON_STUDENT_LABEL = '非本校学生 / 已毕业学生';
+
 export async function render(root, ctx) {
   root.innerHTML = ui.loadingBlock('正在读取社员档案…');
 
@@ -35,21 +38,24 @@ export async function render(root, ctx) {
   const profileFields =
     user.fields && typeof user.fields === 'object' && !Array.isArray(user.fields) ? user.fields : {};
   const fieldValue = (key) => String(profileFields[key] || '').trim();
-  const affiliation = ['school', 'college', 'major', 'className']
-    .map(fieldValue)
-    .filter(Boolean);
-  const educationRows = [
-    ['学校', fieldValue('school')],
-    ['学院', fieldValue('college')],
-    ['专业', fieldValue('major')],
-    ['班级', fieldValue('className')],
-    ['姓名', fieldValue('realName')],
-    ['学号', fieldValue('studentId')],
-  ];
+  const nonStudent = fieldValue('className') === NON_STUDENT_CLASS;
+  const affiliation = nonStudent
+    ? [NON_STUDENT_LABEL]
+    : ['school', 'college', 'major', 'className'].map(fieldValue).filter(Boolean);
+  const educationRows = nonStudent
+    ? [['身份', NON_STUDENT_LABEL]]
+    : [
+        ['学校', fieldValue('school')],
+        ['学院', fieldValue('college')],
+        ['专业', fieldValue('major')],
+        ['班级', fieldValue('className')],
+        ['姓名', fieldValue('realName')],
+        ['学号', fieldValue('studentId')],
+      ];
 
   root.innerHTML = `
     ${
-      welcomeProfile
+      welcomeProfile && !nonStudent
         ? `<div class="profile-complete-hint">
             ${icon('sparkles')}
             <div><strong>欢迎加入星空社</strong><span>请点击右上角“编辑资料”，完善学校、学院、专业等学籍信息。</span></div>
@@ -147,6 +153,11 @@ export async function render(root, ctx) {
               )
               .join('')}
           </dl>
+          ${
+            nonStudent
+              ? '<p class="field-hint" style="margin-top:10px">已选择非本校学生 / 已毕业学生，不参与活动证明名单。</p>'
+              : ''
+          }
         </div>`
         }
 
@@ -227,13 +238,20 @@ export async function render(root, ctx) {
           <input name="nickname" maxlength="64" value="${ui.escapeHtml(user.nickname || '')}" placeholder="展示在站点里的名字" />
           <small class="field-hint">留空将使用用户名。</small>
         </label>
-        <div class="form-grid two">
+        <label class="field" style="flex-direction:row;align-items:flex-start;gap:10px;cursor:pointer;margin:4px 0 2px">
+          <input type="checkbox" name="profile_nonStudent" ${nonStudent ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px;flex:0 0 auto" />
+          <span>
+            <strong>非本校学生 / 已毕业学生</strong>
+            <small class="field-hint" style="display:block;margin-top:2px">勾选后无需填写下面的学籍信息，且不会进入活动证明名单。</small>
+          </span>
+        </label>
+        <div class="form-grid two" data-edu-fields>
           ${profileFieldDefs
             .map(
               ([key, label, placeholder, maxlength]) => `
               <label class="field">
                 <span>${label}</span>
-                <input name="profile_${key}" maxlength="${maxlength}" value="${ui.escapeHtml(fieldValue(key))}" placeholder="${placeholder}" />
+                <input name="profile_${key}" maxlength="${maxlength}" value="${ui.escapeHtml(key === 'className' && fieldValue(key) === NON_STUDENT_CLASS ? '' : fieldValue(key))}" placeholder="${placeholder}" />
               </label>`
             )
             .join('')}
@@ -241,6 +259,18 @@ export async function render(root, ctx) {
         <p class="field-hint">学籍信息仅用于社团成员登记，不会在公开页面展示。</p>
       </form>
     `;
+
+    const nonStudentInput = content.querySelector('input[name="profile_nonStudent"]');
+    const eduFields = content.querySelector('[data-edu-fields]');
+    const syncEduFields = () => {
+      const on = nonStudentInput.checked;
+      eduFields.style.display = on ? 'none' : '';
+      eduFields.querySelectorAll('input').forEach((input) => {
+        input.disabled = on;
+      });
+    };
+    nonStudentInput.addEventListener('change', syncEduFields);
+    syncEduFields();
 
     const preview = content.querySelector('[data-avatar-preview]');
     const fileInput = content.querySelector('[data-avatar-file]');
@@ -284,8 +314,15 @@ export async function render(root, ctx) {
           onClick: async ({ close, button }) => {
             const nickname = content.querySelector('input[name="nickname"]').value.trim();
             const fields = {};
-            for (const [key] of profileFieldDefs) {
-              fields[key] = content.querySelector(`input[name="profile_${key}"]`).value.trim();
+            if (nonStudentInput.checked) {
+              fields.className = NON_STUDENT_CLASS;
+              for (const [key] of profileFieldDefs) {
+                if (key !== 'className') fields[key] = '';
+              }
+            } else {
+              for (const [key] of profileFieldDefs) {
+                fields[key] = content.querySelector(`input[name="profile_${key}"]`).value.trim();
+              }
             }
             ui.setButtonLoading(button, true, '保存中…');
             try {
