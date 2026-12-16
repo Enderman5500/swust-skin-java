@@ -325,7 +325,7 @@ public final class AuthRoutes {
             }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("user", ctx.user.toMap());
-            data.put("csrfToken", ctx.session.csrf);
+            data.put("csrfToken", ctx.session == null ? null : ctx.session.csrf);
             data.put("counts", counts(app.db, ctx.user.id));
             ctx.ok(data);
         });
